@@ -114,10 +114,7 @@ export function SettingsScreen({
           <View style={styles.notifWrap}>
             <View
               pointerEvents={isGuest ? 'none' : 'auto'}
-              style={[
-                styles.sectionCard,
-                { backgroundColor: cardBg, opacity: isGuest ? 0.35 : 1 },
-              ]}
+              style={[styles.sectionCard, { backgroundColor: cardBg }]}
             >
               <ToggleRow
                 title="Mobile Push Notifications"
@@ -152,15 +149,11 @@ export function SettingsScreen({
 
             {isGuest ? (
               <View style={styles.guestOverlay} pointerEvents="auto">
-                <Text style={styles.guestOverlayTitle}>Login to Access</Text>
-                <View style={styles.guestActionRow}>
-                  <TouchableOpacity
-                    style={styles.guestLoginPill}
-                    onPress={onLoginFromGuest || onLogoutClick}
-                    activeOpacity={0.85}
-                  >
-                    <Text style={styles.guestLoginText}>Login</Text>
-                  </TouchableOpacity>
+                <TouchableOpacity onPress={onLoginFromGuest || onLogoutClick} activeOpacity={0.85}>
+                  <Text style={styles.guestOverlayTitle}>Login to Access</Text>
+                </TouchableOpacity>
+                <View style={styles.guestOverlayRow}>
+                  <Text style={styles.guestOverlaySub}>Don’t Have an Account?</Text>
                   <TouchableOpacity
                     style={styles.guestSignUpPill}
                     onPress={onSignUpFromGuest}
@@ -169,9 +162,6 @@ export function SettingsScreen({
                     <Text style={styles.guestSignUpText}>Sign-Up</Text>
                   </TouchableOpacity>
                 </View>
-                <Text style={styles.guestOverlaySub}>
-                  Don’t Have an Account? Sign-Up as Resident
-                </Text>
               </View>
             ) : null}
           </View>
@@ -348,41 +338,34 @@ const styles = StyleSheet.create({
   alertValueRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   alertLeadText: { fontSize: 14, fontWeight: '700' },
   guestOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     zIndex: 20,
     elevation: 8,
-    backgroundColor: 'rgba(17,19,162,0.84)',
+    backgroundColor: 'rgba(17,19,162,0.58)',
     borderRadius: 7,
-    borderWidth: 2,
-    borderColor: COLORS.brandBlue,
     alignItems: 'center',
     justifyContent: 'center',
     padding: 16,
   },
-  guestOverlayTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', letterSpacing: 0.3 },
-  guestActionRow: {
+  guestOverlayTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '800' },
+  guestOverlayRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    marginTop: 12,
+    gap: 8,
+    marginTop: 6,
   },
-  guestLoginPill: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 8,
-    paddingHorizontal: 18,
-    paddingVertical: 8,
-  },
-  guestLoginText: { color: COLORS.brandBlue, fontSize: 13, fontWeight: '800' },
-  guestOverlaySub: { color: '#FFFFFF', fontSize: 12, fontWeight: '700', marginTop: 10 },
+  guestOverlaySub: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
   guestSignUpPill: {
     backgroundColor: COLORS.brandBlue,
     borderRadius: 8,
-    borderWidth: 1.5,
-    borderColor: '#FFFFFF',
-    paddingHorizontal: 16,
-    paddingVertical: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
   },
-  guestSignUpText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
+  guestSignUpText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
   policyRow: { paddingHorizontal: 16, paddingVertical: 12 },
   policyTitle: { fontSize: 14, fontWeight: '800' },
   policyDesc: { fontSize: 12, fontWeight: '600', marginTop: 4, lineHeight: 17 },

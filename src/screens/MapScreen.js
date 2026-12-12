@@ -223,9 +223,21 @@ export function MapScreen({
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  mapBg: { ...StyleSheet.absoluteFillObject, width: '100%', height: '100%' },
+  mapBg: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    width: '100%',
+    height: '100%',
+  },
   routeOverlayWrap: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     alignItems: 'center',
     justifyContent: 'center',
     paddingLeft: 44,
@@ -336,7 +348,11 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   fillBar: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     backgroundColor: COLORS.brandBlue,
   },
   fillLabel: {
