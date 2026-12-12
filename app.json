@@ -1,15 +1,17 @@
 {
   "expo": {
-    "name": "GTTMS-React-Native-APP",
+    "name": "GTTMS",
     "slug": "GTTMS-React-Native-APP",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/gttms_logo_blue.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.gttms.reactnative"
     },
     "android": {
+      "package": "com.gttms.reactnative",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
