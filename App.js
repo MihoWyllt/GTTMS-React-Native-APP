@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { testSupabaseConnection } from './src/lib/testConnection';
 import { StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -48,6 +49,10 @@ const INITIAL_STATE = {
 export default function App() {
   const [registeredAccounts, setRegisteredAccounts] = useState([]);
   const [uiState, setUiState] = useState(INITIAL_STATE);
+
+    useEffect(() => {
+    testSupabaseConnection();
+  }, []);
 
   const handleLoginSubmit = (username, password, role) => {
     const auth = authenticateUser({
@@ -246,3 +251,4 @@ const styles = StyleSheet.create({
   mainShell: { flex: 1 },
   tabBody: { flex: 1 },
 });
+
