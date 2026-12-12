@@ -9,7 +9,7 @@ React Native (Expo) mobile application for **GTTMS: Real-Time Garbage Truck Trac
   - **Resident**: Self-registration (`+63` mobile OTP or email), offline-resilient notification preferences, and route/schedule alerts.
   - **Driver (Staff)**: Admin-verified staff sign-in (`Staff Verified`), GPS telemetry sharing toggle, pickup stop stepper (`A`–`E`), truck load fill-percentage reporting, and **Offline Telemetry Buffer Queue** persisted with `AsyncStorage` and synced via REST API.
 - **Account Management & Security**:
-  - **Admin Password Reset**: Forgot Password modal sends a reset request via registered **phone number (`+63`) or email** (`POST /api/v1/auth/admin-password-reset`).
+  - **Admin Password Reset**: Forgot Password modal sends a reset request via registered **phone number (`+63`) or email** (`POST /auth/admin-reset-request`).
   - **Staff-Only Verification**: Residents self-verify via OTP; only Staff/Driver accounts require Barangay Admin verification.
   - **1-Month Inactivity Removal**: `pruneInactiveAccounts` automatically removes accounts inactive for `>= 30` days.
 
@@ -45,7 +45,7 @@ GTTMS-React-Native-APP/
    ```
 
 2. **Configure REST API URL (optional)**
-   Set `EXPO_PUBLIC_GTTMS_API_URL` in your environment (defaults to `https://api.gttms-cainta.local/v1` and seamlessly buffers offline telemetry/auth requests when offline).
+   Set `EXPO_PUBLIC_API_URL` in your environment (defaults to `https://api.gttms-cainta.local/v1` and seamlessly buffers offline telemetry/auth requests when offline).
 
 3. **Run on your phone (Expo Go)**
    ```bash
