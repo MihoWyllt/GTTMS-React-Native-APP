@@ -216,6 +216,9 @@ export default function App() {
                     setUiState((p) => ({ ...p, scheduleChangesAlert: v }))
                   }
                   onToggleDarkMode={(v) => setUiState((p) => ({ ...p, darkModeEnabled: v }))}
+                  onLoginFromGuest={() =>
+                    setUiState({ ...INITIAL_STATE, darkModeEnabled: uiState.darkModeEnabled })
+                  }
                   onSignUpFromGuest={() =>
                     setUiState((p) => ({ ...p, authRoute: AUTH_ROUTES.SIGN_UP }))
                   }

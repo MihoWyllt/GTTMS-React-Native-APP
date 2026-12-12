@@ -24,6 +24,7 @@ export function SettingsScreen({
   onToggleTts,
   onToggleScheduleChanges,
   onToggleDarkMode,
+  onLoginFromGuest,
   onSignUpFromGuest,
   onLogoutClick,
 }) {
@@ -111,7 +112,13 @@ export function SettingsScreen({
         <View>
           <Text style={[styles.sectionLabel, { color: slateLabel }]}>NOTIFICATIONS</Text>
           <View style={styles.notifWrap}>
-            <View style={[styles.sectionCard, { backgroundColor: cardBg }]}>
+            <View
+              pointerEvents={isGuest ? 'none' : 'auto'}
+              style={[
+                styles.sectionCard,
+                { backgroundColor: cardBg, opacity: isGuest ? 0.35 : 1 },
+              ]}
+            >
               <ToggleRow
                 title="Mobile Push Notifications"
                 checked={state.pushNotificationsEnabled}
@@ -144,14 +151,27 @@ export function SettingsScreen({
             </View>
 
             {isGuest ? (
-              <View style={styles.guestOverlay}>
+              <View style={styles.guestOverlay} pointerEvents="auto">
                 <Text style={styles.guestOverlayTitle}>Login to Access</Text>
-                <View style={styles.guestOverlayRow}>
-                  <Text style={styles.guestOverlaySub}>Don’t Have an Account?</Text>
-                  <TouchableOpacity style={styles.guestSignUpPill} onPress={onSignUpFromGuest}>
+                <View style={styles.guestActionRow}>
+                  <TouchableOpacity
+                    style={styles.guestLoginPill}
+                    onPress={onLoginFromGuest || onLogoutClick}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={styles.guestLoginText}>Login</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.guestSignUpPill}
+                    onPress={onSignUpFromGuest}
+                    activeOpacity={0.85}
+                  >
                     <Text style={styles.guestSignUpText}>Sign-Up</Text>
                   </TouchableOpacity>
                 </View>
+                <Text style={styles.guestOverlaySub}>
+                  Don’t Have an Account? Sign-Up as Resident
+                </Text>
               </View>
             ) : null}
           </View>
@@ -309,7 +329,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 0.4,
   },
-  notifWrap: { position: 'relative' },
+  notifWrap: { position: 'relative', borderRadius: 7, overflow: 'hidden' },
   sectionCard: {
     borderRadius: 7,
     borderWidth: 2,
@@ -329,29 +349,40 @@ const styles = StyleSheet.create({
   alertLeadText: { fontSize: 14, fontWeight: '700' },
   guestOverlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(17,19,162,0.72)',
+    zIndex: 20,
+    elevation: 8,
+    backgroundColor: 'rgba(17,19,162,0.84)',
     borderRadius: 7,
+    borderWidth: 2,
+    borderColor: COLORS.brandBlue,
     alignItems: 'center',
     justifyContent: 'center',
     padding: 16,
   },
-  guestOverlayTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '800' },
-  guestOverlayRow: {
+  guestOverlayTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', letterSpacing: 0.3 },
+  guestActionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginTop: 8,
+    gap: 10,
+    marginTop: 12,
   },
-  guestOverlaySub: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  guestLoginPill: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 8,
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+  },
+  guestLoginText: { color: COLORS.brandBlue, fontSize: 13, fontWeight: '800' },
+  guestOverlaySub: { color: '#FFFFFF', fontSize: 12, fontWeight: '700', marginTop: 10 },
   guestSignUpPill: {
     backgroundColor: COLORS.brandBlue,
     borderRadius: 8,
     borderWidth: 1.5,
     borderColor: '#FFFFFF',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
   },
-  guestSignUpText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+  guestSignUpText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
   policyRow: { paddingHorizontal: 16, paddingVertical: 12 },
   policyTitle: { fontSize: 14, fontWeight: '800' },
   policyDesc: { fontSize: 12, fontWeight: '600', marginTop: 4, lineHeight: 17 },
