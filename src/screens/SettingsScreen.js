@@ -180,7 +180,7 @@ export function SettingsScreen({
         <View style={styles.policyRow}>
           <Text style={[styles.policyTitle, { color: textPrimary }]}>Account Policy</Text>
           <Text style={[styles.policyDesc, { color: textSub }]}>
-            Inactive accounts are automatically removed after 1 month (30 days). Password resets use Phone / Email via Admin.
+            Inactive accounts are automatically removed after 1 month (30 days). Residents reset passwords via OTP (+63 phone); Staff resets use Admin.
           </Text>
         </View>
       </View>

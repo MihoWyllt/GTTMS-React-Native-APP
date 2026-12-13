@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { COLORS } from '../theme/colors';
 import { USER_ROLES, WEEK_SCHEDULE } from '../models/gttmsData';
@@ -11,22 +11,52 @@ export function ScheduleScreen({
   onViewRouteClick,
   darkMode,
 }) {
+  const scrollRef = useRef(null);
+  const rowOffsetsRef = useRef({});
+
   const isDriver = role === USER_ROLES.DRIVER;
   const bg = darkMode ? COLORS.darkBg : COLORS.lightBg;
   const cardSurface = darkMode ? COLORS.darkCard : COLORS.lightCard;
   const textPrimary = darkMode ? COLORS.darkTextPrimary : COLORS.lightTextPrimary;
   const slateLabel = darkMode ? COLORS.darkTextSecondary : COLORS.slateLabel;
 
-  const safeIdx = Math.max(0, Math.min(selectedDayIndex, WEEK_SCHEDULE.length - 1));
-  const currentDay = WEEK_SCHEDULE[safeIdx];
-  const comingUp = WEEK_SCHEDULE.filter((_, idx) => idx !== safeIdx);
+  // Keep CURRENT anchored to today's day (0=SUN .. 6=SAT); top grid highlights matching bottom row
+  const todayIndex = new Date().getDay();
+  const safeSelectedIdx = Math.max(0, Math.min(selectedDayIndex, WEEK_SCHEDULE.length - 1));
+  const currentDay = WEEK_SCHEDULE[todayIndex];
+  const comingUp = WEEK_SCHEDULE.filter((_, idx) => idx !== todayIndex);
+
+  const handleTopDaySelect = (idx) => {
+    onSelectDay(idx);
+    if (idx === todayIndex) {
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
+      return;
+    }
+    const targetY = rowOffsetsRef.current[WEEK_SCHEDULE[idx].dayNumber];
+    if (typeof targetY === 'number') {
+      scrollRef.current?.scrollTo({ y: Math.max(0, targetY - 12), animated: true });
+    }
+  };
 
   const renderRowCard = (day, highlighted) => {
+    const dayIndex = day.dayNumber - 1;
     const rowBg = highlighted ? COLORS.brandBlue : cardSurface;
     const fg = highlighted ? '#FFFFFF' : COLORS.brandBlue;
 
     return (
-      <View key={day.dayNumber} style={[styles.rowCard, { backgroundColor: rowBg }]}>
+      <TouchableOpacity
+        key={day.dayNumber}
+        activeOpacity={0.85}
+        onPress={() => onSelectDay(dayIndex)}
+        onLayout={(e) => {
+          rowOffsetsRef.current[day.dayNumber] = e.nativeEvent.layout.y;
+        }}
+        style={[
+          styles.rowCard,
+          { backgroundColor: rowBg },
+          highlighted && styles.rowCardHighlighted,
+        ]}
+      >
         <View style={styles.leftDayCol}>
           <Text style={[styles.rowNum, { color: fg }]}>{day.dayNumber}</Text>
           <Text style={[styles.rowShort, { color: fg }]}>{day.shortDay}</Text>
@@ -56,29 +86,33 @@ export function ScheduleScreen({
             {isDriver ? 'View\nRoute' : day.truckLabel.replace(' ', '\n')}
           </Text>
         </TouchableOpacity>
-      </View>
+      </TouchableOpacity>
     );
   };
 
   return (
-    <ScrollView style={[styles.root, { backgroundColor: bg }]} contentContainerStyle={styles.content}>
+    <ScrollView
+      ref={scrollRef}
+      style={[styles.root, { backgroundColor: bg }]}
+      contentContainerStyle={styles.content}
+    >
       <Text style={[styles.pageTitle, { color: textPrimary }]}>
         {isDriver ? 'Schedule/Routes' : 'Schedule'}
       </Text>
 
       <GttmsDayGrid
         days={WEEK_SCHEDULE}
-        selectedIndex={safeIdx}
-        onSelectDay={onSelectDay}
+        selectedIndex={safeSelectedIdx}
+        onSelectDay={handleTopDaySelect}
         darkMode={darkMode}
       />
 
-      <Text style={[styles.sectionLabel, { color: slateLabel }]}>CURRENT</Text>
-      {renderRowCard(currentDay, true)}
+      <Text style={[styles.sectionLabel, { color: slateLabel }]}>CURRENT (TODAY)</Text>
+      {renderRowCard(currentDay, safeSelectedIdx === todayIndex)}
 
       <Text style={[styles.sectionLabel, { color: slateLabel, marginTop: 18 }]}>COMING UP</Text>
       <View style={styles.upcomingList}>
-        {comingUp.map((day) => renderRowCard(day, false))}
+        {comingUp.map((day) => renderRowCard(day, day.dayNumber - 1 === safeSelectedIdx))}
       </View>
     </ScrollView>
   );
@@ -115,6 +149,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 14,
+  },
+  rowCardHighlighted: {
+    elevation: 4,
   },
   leftDayCol: {
     width: 44,

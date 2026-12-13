@@ -12,6 +12,7 @@ import {
   authenticateUser,
   avatarFromName,
   buildGuestSession,
+  resetResidentPasswordByPhone,
   validateResidentRegistration,
 } from './src/models/gttmsData';
 import { gttmsApi } from './src/services/apiClient';
@@ -30,7 +31,7 @@ const INITIAL_STATE = {
   displayName: 'Guest67',
   subtitle: 'Login to edit profile & alerts',
   avatarTag: ':3',
-  selectedDayIndex: 0,
+  selectedDayIndex: new Date().getDay(),
   isMapSheetExpanded: true,
   isRouteStarted: false,
   currentStopIndex: 2,
@@ -75,6 +76,19 @@ export default function App() {
       }));
     }
     return auth;
+  };
+
+  const handleResetResidentPassword = ({ phone, otp, newPassword }) => {
+    const res = resetResidentPasswordByPhone({
+      phone,
+      otp,
+      newPassword,
+      registeredAccounts,
+    });
+    if (res.ok) {
+      setRegisteredAccounts(res.updatedAccounts);
+    }
+    return res;
   };
 
   const handleContinueAsGuest = () => {
@@ -163,6 +177,7 @@ export default function App() {
             selectedRole={uiState.loginRoleSelection}
             onSelectRole={(role) => setUiState((p) => ({ ...p, loginRoleSelection: role }))}
             onLoginSubmit={handleLoginSubmit}
+            onResetResidentPassword={handleResetResidentPassword}
             onContinueAsGuest={handleContinueAsGuest}
             onGoToSignUp={() => setUiState((p) => ({ ...p, authRoute: AUTH_ROUTES.SIGN_UP }))}
           />
