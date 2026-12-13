@@ -9,18 +9,19 @@ import {
   avatarFromName,
   pruneInactiveAccounts,
   validateResidentRegistration,
+  normalizePhPhone,
+  resetResidentPasswordByPhone,
   authenticateUser,
   buildGuestSession,
   advanceDriverStop,
 } from '../src/models/gttmsData.js';
 
-test('validateResidentRegistration registers valid resident with normalized +63 phone', () => {
+test('validateResidentRegistration registers valid resident with +63 phone only (no email)', () => {
   const res = validateResidentRegistration({
     username: 'JuanDelaCruz',
     password: 'password123',
     confirmPassword: 'password123',
     phone: '9171234567',
-    email: 'juan@cainta.ph',
     otp: '1234',
     existingAccounts: [],
   });
@@ -29,7 +30,7 @@ test('validateResidentRegistration registers valid resident with normalized +63 
   assert.equal(res.account.role, USER_ROLES.RESIDENT);
   assert.equal(res.account.staffVerified, true);
   assert.equal(res.account.phone, '+639171234567');
-  assert.equal(res.account.email, 'juan@cainta.ph');
+  assert.equal('email' in res.account, false);
 });
 
 test('validateResidentRegistration rejects duplicate, mismatched password, bad phone, or bad OTP', () => {
@@ -164,4 +165,52 @@ test('advanceDriverStop, buildGuestSession, avatarFromName, and schedule constan
 
   assert.deepEqual(advanceDriverStop(2), { nextIndex: 3, completedCycle: false });
   assert.deepEqual(advanceDriverStop(4), { nextIndex: 2, completedCycle: true });
+});
+
+test('resetResidentPasswordByPhone resets Resident password only via registered +63 phone and 4-digit OTP', () => {
+  assert.equal(normalizePhPhone('09171234567'), '+639171234567');
+  assert.equal(normalizePhPhone('9171234567'), '+639171234567');
+  assert.equal(normalizePhPhone('12345'), null);
+
+  const reg = validateResidentRegistration({
+    username: 'residentTwo',
+    password: 'oldPassword',
+    confirmPassword: 'oldPassword',
+    phone: '9185551234',
+    otp: '4321',
+    existingAccounts: [],
+  });
+  assert.equal(reg.ok, true);
+
+  const badPhone = resetResidentPasswordByPhone({
+    phone: '9990001111',
+    otp: '1234',
+    newPassword: 'newPassword1',
+    registeredAccounts: [reg.account],
+  });
+  assert.equal(badPhone.ok, false);
+
+  const badOtp = resetResidentPasswordByPhone({
+    phone: '9185551234',
+    otp: '12',
+    newPassword: 'newPassword1',
+    registeredAccounts: [reg.account],
+  });
+  assert.equal(badOtp.ok, false);
+
+  const okReset = resetResidentPasswordByPhone({
+    phone: '9185551234',
+    otp: '5678',
+    newPassword: 'newPassword1',
+    registeredAccounts: [reg.account],
+  });
+  assert.equal(okReset.ok, true);
+
+  const loginAfter = authenticateUser({
+    username: 'residentTwo',
+    password: 'newPassword1',
+    selectedRole: USER_ROLES.RESIDENT,
+    registeredAccounts: okReset.updatedAccounts,
+  });
+  assert.equal(loginAfter.ok, true);
 });

@@ -20,6 +20,7 @@ export function LoginScreen({
   selectedRole,
   onSelectRole,
   onLoginSubmit,
+  onResetResidentPassword,
   onContinueAsGuest,
   onGoToSignUp,
 }) {
@@ -28,7 +29,13 @@ export function LoginScreen({
   const [statusMessage, setStatusMessage] = useState('');
   const [showResetModal, setShowResetModal] = useState(false);
   const [resetContact, setResetContact] = useState('');
+  const [resetOtp, setResetOtp] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
   const [resetFeedback, setResetFeedback] = useState('');
+  const [resetSuccess, setResetSuccess] = useState(false);
+
+  const isDriverRole = selectedRole === USER_ROLES.DRIVER;
 
   const handleLogin = () => {
     const res = onLoginSubmit(username, password, selectedRole);
@@ -39,17 +46,51 @@ export function LoginScreen({
     }
   };
 
-  const handleRequestReset = async () => {
-    const clean = resetContact.trim();
-    if (!clean) {
-      setResetFeedback('Enter your registered phone number or email address.');
+  const handleSendResidentOtp = async () => {
+    const digits = resetContact.replace(/\D/g, '');
+    if (digits.length !== 10 || !digits.startsWith('9')) {
+      setResetSuccess(false);
+      setResetFeedback('Enter your registered 10-digit +63 mobile number (starting with 9).');
       return;
     }
-    const channel = clean.includes('@') ? 'email' : 'phone';
-    await gttmsApi.requestAdminPasswordReset({ contact: clean, channel });
-    setResetFeedback(
-      `Admin password reset request submitted via ${channel.toUpperCase()} for "${clean}".`
-    );
+    const formattedPhone = `+63${digits}`;
+    await gttmsApi.requestResidentOtpReset({ phone: formattedPhone });
+    setOtpSent(true);
+    setResetSuccess(true);
+    setResetFeedback(`4-digit OTP sent to ${formattedPhone} (Demo OTP: 1234).`);
+  };
+
+  const handleRequestReset = async () => {
+    if (isDriverRole) {
+      const clean = resetContact.trim();
+      if (!clean) {
+        setResetSuccess(false);
+        setResetFeedback('Enter your registered phone number or email address.');
+        return;
+      }
+      const channel = clean.includes('@') ? 'email' : 'phone';
+      await gttmsApi.requestAdminPasswordReset({ contact: clean, channel });
+      setResetSuccess(true);
+      setResetFeedback(
+        `Admin password reset request submitted via ${channel.toUpperCase()} for "${clean}".`
+      );
+      return;
+    }
+
+    const res = onResetResidentPassword({
+      phone: resetContact,
+      otp: resetOtp,
+      newPassword,
+    });
+    if (res.ok) {
+      await gttmsApi.verifyResidentOtpReset({
+        phone: res.normalizedPhone,
+        otp: resetOtp,
+        newPassword,
+      });
+    }
+    setResetSuccess(res.ok);
+    setResetFeedback(res.message);
   };
 
   return (
@@ -104,11 +145,20 @@ export function LoginScreen({
         <TouchableOpacity
           style={styles.forgotWrap}
           onPress={() => {
+            setResetContact('');
+            setResetOtp('');
+            setNewPassword('');
+            setOtpSent(false);
+            setResetSuccess(false);
             setResetFeedback('');
             setShowResetModal(true);
           }}
         >
-          <Text style={styles.forgotText}>Forgot Your Password? (Admin Reset)</Text>
+          <Text style={styles.forgotText}>
+            {isDriverRole
+              ? 'Forgot Your Password? (Admin Reset)'
+              : 'Forgot Your Password? (Phone OTP)'}
+          </Text>
         </TouchableOpacity>
 
         <View style={styles.spacer16} />
@@ -144,7 +194,7 @@ export function LoginScreen({
         )}
       </ScrollView>
 
-      {/* Admin Password Reset Modal via Phone Number or Email */}
+      {/* Password Reset Modal: SMS OTP on Registered Phone (Resident) vs Admin Reset (Staff) */}
       <Modal
         visible={showResetModal}
         transparent
@@ -153,25 +203,83 @@ export function LoginScreen({
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Admin Password Reset</Text>
-            <Text style={styles.modalDesc}>
-              Enter your registered phone number (+63) or email so the Barangay Admin can verify and reset your password.
+            <Text style={styles.modalTitle}>
+              {isDriverRole ? 'Admin Password Reset' : 'Resident Password Reset (OTP)'}
             </Text>
-            <TextInput
-              style={styles.modalInput}
-              value={resetContact}
-              onChangeText={setResetContact}
-              placeholder="Phone (+639...) or Email"
-              placeholderTextColor={COLORS.lightPlaceholder}
-              autoCapitalize="none"
-            />
-            {resetFeedback ? <Text style={styles.resetResult}>{resetFeedback}</Text> : null}
+            <Text style={styles.modalDesc}>
+              {isDriverRole
+                ? 'Enter your registered phone number (+63) or email so the Barangay Admin can verify and reset your staff password.'
+                : 'Enter your registered +63 phone number to receive a 4-digit OTP and reset your password.'}
+            </Text>
+
+            {isDriverRole ? (
+              <TextInput
+                style={styles.modalInput}
+                value={resetContact}
+                onChangeText={setResetContact}
+                placeholder="Phone (+639...) or Email"
+                placeholderTextColor={COLORS.lightPlaceholder}
+                autoCapitalize="none"
+              />
+            ) : (
+              <>
+                <View style={styles.modalPhoneRow}>
+                  <Text style={styles.modalPrefix}>+63</Text>
+                  <TextInput
+                    style={styles.modalPhoneInput}
+                    value={resetContact}
+                    onChangeText={setResetContact}
+                    placeholder="9171234567"
+                    placeholderTextColor={COLORS.lightPlaceholder}
+                    keyboardType="phone-pad"
+                    maxLength={10}
+                  />
+                  <TouchableOpacity style={styles.sendOtpBtn} onPress={handleSendResidentOtp}>
+                    <Text style={styles.sendOtpBtnText}>{otpSent ? 'Resend' : 'Send OTP'}</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <TextInput
+                  style={styles.modalInput}
+                  value={resetOtp}
+                  onChangeText={setResetOtp}
+                  placeholder="4-Digit OTP (e.g., 1234)"
+                  placeholderTextColor={COLORS.lightPlaceholder}
+                  keyboardType="number-pad"
+                  maxLength={4}
+                />
+
+                <TextInput
+                  style={styles.modalInput}
+                  value={newPassword}
+                  onChangeText={setNewPassword}
+                  placeholder="New Password (min. 6 characters)"
+                  placeholderTextColor={COLORS.lightPlaceholder}
+                  secureTextEntry
+                  autoCapitalize="none"
+                />
+              </>
+            )}
+
+            {resetFeedback ? (
+              <Text
+                style={[
+                  styles.resetResult,
+                  { color: resetSuccess ? COLORS.toggleOnTrack : COLORS.logoutRed },
+                ]}
+              >
+                {resetFeedback}
+              </Text>
+            ) : null}
+
             <View style={styles.modalActions}>
               <TouchableOpacity onPress={() => setShowResetModal(false)} style={styles.modalBtnSec}>
                 <Text style={styles.modalBtnSecText}>Close</Text>
               </TouchableOpacity>
               <TouchableOpacity onPress={handleRequestReset} style={styles.modalBtnPri}>
-                <Text style={styles.modalBtnPriText}>Send Request</Text>
+                <Text style={styles.modalBtnPriText}>
+                  {isDriverRole ? 'Send Request' : 'Reset Password'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -186,7 +294,6 @@ export function SignUpScreen({ onSignUpComplete, onBackToLogin }) {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [phone, setPhone] = useState('');
-  const [email, setEmail] = useState('');
   const [otpDigits, setOtpDigits] = useState(['', '', '', '']);
   const [errorMsg, setErrorMsg] = useState('');
   const otpRefs = [useRef(null), useRef(null), useRef(null), useRef(null)];
@@ -207,7 +314,6 @@ export function SignUpScreen({ onSignUpComplete, onBackToLogin }) {
       password,
       confirmPassword,
       phone,
-      email,
       otp: otpDigits.join(''),
     });
     if (!res.ok) {
@@ -248,13 +354,6 @@ export function SignUpScreen({ onSignUpComplete, onBackToLogin }) {
           prefix="+63"
           keyboardType="phone-pad"
           maxLength={10}
-        />
-        <View style={styles.spacer12} />
-        <GttmsInputField
-          value={email}
-          onChangeText={setEmail}
-          placeholder="Email (Optional for Admin Reset)"
-          keyboardType="email-address"
         />
 
         <Text style={styles.otpHeading}>4-Pin OTP</Text>
@@ -464,7 +563,7 @@ const styles = StyleSheet.create({
     color: COLORS.lightTextSecondary,
   },
   modalInput: {
-    marginTop: 14,
+    marginTop: 12,
     height: 48,
     borderRadius: 10,
     borderWidth: 1.5,
@@ -473,6 +572,40 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: COLORS.lightTextPrimary,
+  },
+  modalPhoneRow: {
+    marginTop: 12,
+    height: 48,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: COLORS.borderGrey,
+    paddingLeft: 12,
+    paddingRight: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  modalPrefix: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: COLORS.lightTextPrimary,
+    marginRight: 6,
+  },
+  modalPhoneInput: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '700',
+    color: COLORS.lightTextPrimary,
+  },
+  sendOtpBtn: {
+    backgroundColor: COLORS.brandBlue,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  sendOtpBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
   },
   resetResult: {
     marginTop: 10,

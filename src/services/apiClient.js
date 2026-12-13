@@ -36,10 +36,26 @@ export const gttmsApi = {
   },
 
   async requestAdminPasswordReset({ contact, channel }) {
-    // Dispatches reset request to Barangay Admin Web / Auth API via phone or email
+    // Dispatches reset request to Barangay Admin Web / Auth API via phone or email (Staff)
     return safeRequest('/auth/admin-reset-request', {
       method: 'POST',
       body: JSON.stringify({ contact, channel }),
+    });
+  },
+
+  async requestResidentOtpReset({ phone }) {
+    // Sends SMS OTP to a registered Resident mobile number
+    return safeRequest('/auth/resident-otp-request', {
+      method: 'POST',
+      body: JSON.stringify({ phone }),
+    });
+  },
+
+  async verifyResidentOtpReset({ phone, otp, newPassword }) {
+    // Verifies SMS OTP and sets new Resident password
+    return safeRequest('/auth/resident-otp-reset', {
+      method: 'POST',
+      body: JSON.stringify({ phone, otp, newPassword }),
     });
   },
 
