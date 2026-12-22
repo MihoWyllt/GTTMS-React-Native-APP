@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Location from 'expo-location';
 
 import { testSupabaseConnection } from './src/lib/testConnection';
 import { StatusBar } from 'expo-status-bar';
@@ -97,6 +98,161 @@ export default function App() {
   useEffect(() => {
     testSupabaseConnection();
   }, []);
+
+  // --------------------------------------------------
+  // DRIVER LIVE GPS BROADCAST
+  // --------------------------------------------------
+
+  useEffect(() => {
+    const shouldBroadcast =
+      uiState.authRoute === AUTH_ROUTES.MAIN &&
+      uiState.userRole === USER_ROLES.DRIVER &&
+      uiState.isRouteStarted &&
+      !!uiState.activeTripId &&
+      uiState.shareLocationDuringCollection;
+
+    if (!shouldBroadcast) {
+      return;
+    }
+
+    let cancelled = false;
+    let locationSubscription = null;
+    let uploadInProgress = false;
+    let hasReportedSuccess = false;
+
+    const startGpsBroadcast = async () => {
+      try {
+        console.log('DRIVER GPS: Requesting location permission...');
+
+        const { status } =
+          await Location.requestForegroundPermissionsAsync();
+
+        if (cancelled) return;
+
+        if (status !== 'granted') {
+          setUiState((prev) => ({
+            ...prev,
+            telemetryQueueNote:
+              'Location permission denied. Enable location access to broadcast your truck.',
+          }));
+
+          console.log('DRIVER GPS: Permission denied.');
+          return;
+        }
+
+        console.log(
+          'DRIVER GPS: Permission granted. Starting broadcast.',
+          uiState.activeTripId
+        );
+
+        setUiState((prev) => ({
+          ...prev,
+          telemetryQueueNote: 'GPS broadcasting...',
+        }));
+
+        locationSubscription =
+          await Location.watchPositionAsync(
+            {
+              accuracy: Location.Accuracy.High,
+              timeInterval: 5000,
+              distanceInterval: 5,
+              mayShowUserSettingsDialog: true,
+            },
+            async (location) => {
+              if (cancelled || uploadInProgress) return;
+
+              const coordinates = location?.coords;
+
+              if (
+                !coordinates ||
+                !Number.isFinite(coordinates.latitude) ||
+                !Number.isFinite(coordinates.longitude)
+              ) {
+                return;
+              }
+
+              uploadInProgress = true;
+
+              try {
+                await gttmsApi.sendDriverGps({
+                  tripId: uiState.activeTripId,
+                  latitude: coordinates.latitude,
+                  longitude: coordinates.longitude,
+                  speed: coordinates.speed,
+                  bearing: coordinates.heading,
+                });
+
+                if (cancelled) return;
+
+                if (!hasReportedSuccess) {
+                  hasReportedSuccess = true;
+
+                  console.log('DRIVER GPS: First location uploaded.');
+
+                  setUiState((prev) => ({
+                    ...prev,
+                    telemetryQueueNote: 'GPS broadcasting active',
+                  }));
+                }
+              } catch (error) {
+                console.log(
+                  'DRIVER GPS UPLOAD ERROR:',
+                  error?.message || error
+                );
+
+                if (!cancelled) {
+                  setUiState((prev) => ({
+                    ...prev,
+                    telemetryQueueNote:
+                      `GPS upload failed: ${error?.message || 'Unknown error'}`,
+                  }));
+                }
+              } finally {
+                uploadInProgress = false;
+              }
+            }
+          );
+
+        if (cancelled && locationSubscription) {
+          locationSubscription.remove();
+          locationSubscription = null;
+        }
+      } catch (error) {
+        console.log('DRIVER GPS START ERROR:', error);
+
+        if (!cancelled) {
+          setUiState((prev) => ({
+            ...prev,
+            telemetryQueueNote:
+              `Unable to start GPS: ${error?.message || 'Unknown error'}`,
+          }));
+        }
+      }
+    };
+
+    startGpsBroadcast();
+
+    return () => {
+      cancelled = true;
+
+      if (locationSubscription) {
+        locationSubscription.remove();
+        locationSubscription = null;
+      }
+
+      console.log('DRIVER GPS: Broadcast stopped.');
+    };
+  }, [
+    uiState.authRoute,
+    uiState.userRole,
+    uiState.isRouteStarted,
+    uiState.activeTripId,
+    uiState.shareLocationDuringCollection,
+  ]);
+
+  // --------------------------------------------------
+  // REMINDER STORAGE
+  // --------------------------------------------------
 
   // Clear old reminder dismissals ONE TIME.
   useEffect(() => {
@@ -266,7 +422,10 @@ export default function App() {
     }
   };
 
-  // Login handler.
+  // --------------------------------------------------
+  // LOGIN
+  // --------------------------------------------------
+
   const handleLoginSubmit = async (username, password, role) => {
     let auth;
 
@@ -329,7 +488,6 @@ export default function App() {
           },
           message: `Signed in as ${driverAccount.full_name}.`,
         };
-
       } catch (error) {
         console.log('DRIVER LOGIN ERROR:', error);
 
@@ -338,7 +496,6 @@ export default function App() {
           message: 'Unable to connect to Supabase.',
         };
       }
-
     } else {
       // RESIDENT LOGIN: Preserve existing authentication.
       auth = authenticateUser({
@@ -430,30 +587,28 @@ export default function App() {
     return reg;
   };
 
-  // Start driver route.
- // Start driver route.
-const handleStartRoute = async () => {
-  try {
+  // --------------------------------------------------
+  // START DRIVER ROUTE
+  // --------------------------------------------------
 
-    // TEMPORARY AUTH CHECK
-    const { data: { user }, error: authError } =
-      await supabase.auth.getUser();
+  const handleStartRoute = async () => {
+    try {
+      const { data: { user }, error: authError } =
+        await supabase.auth.getUser();
 
-    console.log('START ROUTE AUTH USER:', user?.id);
-    console.log('START ROUTE AUTH ERROR:', authError);
+      console.log('START ROUTE AUTH USER:', user?.id);
+      console.log('START ROUTE AUTH ERROR:', authError);
 
-    console.log('STARTING ROUTE FOR TRUCK 17...');
+      console.log('STARTING ROUTE FOR TRUCK 17...');
 
-    // Check whether an active trip already exists.
-    const { data: existingTrip, error: checkError } =
-      await supabase
-        .from('trip')
-        .select('trip_id, assignment_id, start_time')
-        .eq('assignment_id', 3)
-        .is('end_time', null)
-        .maybeSingle();
-
-    // Keep the rest of your existing function unchanged.
+      // Check whether an active trip already exists.
+      const { data: existingTrip, error: checkError } =
+        await supabase
+          .from('trip')
+          .select('trip_id, assignment_id, start_time')
+          .eq('assignment_id', 3)
+          .is('end_time', null)
+          .maybeSingle();
 
       if (checkError) throw checkError;
 
@@ -483,7 +638,6 @@ const handleStartRoute = async () => {
         activeTripId: trip.trip_id,
         telemetryQueueNote: 'Trip started successfully',
       }));
-
     } catch (error) {
       console.log('START ROUTE ERROR:', error);
 
@@ -497,7 +651,10 @@ const handleStartRoute = async () => {
     }
   };
 
-  // Mark collection stop.
+  // --------------------------------------------------
+  // MARK COLLECTION STOP
+  // --------------------------------------------------
+
   const handleMarkCollected = async () => {
     const { nextIndex, completedCycle } = advanceDriverStop(
       uiState.currentStopIndex

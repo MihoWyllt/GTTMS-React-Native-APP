@@ -64,6 +64,33 @@ function formatDate(date) {
   });
 }
 
+function getDistanceInMeters(first, second) {
+  const toRadians = value => (value * Math.PI) / 180;
+  const earthRadius = 6371000;
+
+  const latitudeDifference = toRadians(
+    second.latitude - first.latitude
+  );
+
+  const longitudeDifference = toRadians(
+    second.longitude - first.longitude
+  );
+
+  const firstLatitude = toRadians(first.latitude);
+  const secondLatitude = toRadians(second.latitude);
+
+  const a =
+    Math.sin(latitudeDifference / 2) ** 2 +
+    Math.cos(firstLatitude) *
+      Math.cos(secondLatitude) *
+      Math.sin(longitudeDifference / 2) ** 2;
+
+  return earthRadius * 2 * Math.atan2(
+    Math.sqrt(a),
+    Math.sqrt(1 - a)
+  );
+}
+
 // --------------------------------------------------
 // DYNAMIC LEAFLET MAP
 // --------------------------------------------------
@@ -140,6 +167,43 @@ html, body {
   font-size: 13px;
   line-height: 1.5;
 }
+
+/* LIVE TRUCK MARKER */
+
+.truck-marker-icon {
+  background: transparent;
+  border: none;
+}
+
+.truck-marker-shell {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: #1677E8;
+  border: 3px solid #FFFFFF;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.truck-marker-glyph {
+  display: inline-block;
+  font-size: 25px;
+  line-height: 1;
+  transform-origin: center center;
+  transition: transform 0.35s ease;
+}
+
+.truck-marker-pulse {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  background: rgba(22, 119, 232, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 </style>
 </head>
 
@@ -156,6 +220,11 @@ const stops = ${JSON.stringify(mapStops)};
 let map = null;
 let residentMarker = null;
 let residentAccuracyCircle = null;
+let truckMarker = null;
+
+// --------------------------------------------------
+// WEBVIEW MESSAGE
+// --------------------------------------------------
 
 function sendMessage(message) {
   try {
@@ -191,7 +260,6 @@ window.updateResidentLocation = function(
 
     const position = [latitude, longitude];
 
-    // Create the resident's blue location dot.
     if (!residentMarker) {
       residentMarker = L.circleMarker(position, {
         radius: 9,
@@ -206,7 +274,6 @@ window.updateResidentLocation = function(
       residentMarker.setLatLng(position);
     }
 
-    // Show approximate GPS accuracy.
     if (
       Number.isFinite(accuracy) &&
       accuracy > 0
@@ -226,7 +293,6 @@ window.updateResidentLocation = function(
       }
     }
 
-    // Center the map on the resident when requested.
     if (shouldCenter) {
       map.setView(position, 18, {
         animate: true
@@ -236,6 +302,118 @@ window.updateResidentLocation = function(
   } catch (error) {
     sendMessage(
       'RESIDENT MARKER ERROR: ' + error.message
+    );
+  }
+};
+
+// --------------------------------------------------
+// LIVE TRUCK MARKER
+// --------------------------------------------------
+
+window.updateTruckLocation = function(
+  latitude,
+  longitude,
+  bearing,
+  truckLabel
+) {
+  try {
+    if (!map) return;
+
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      Math.abs(latitude) > 90 ||
+      Math.abs(longitude) > 180
+    ) {
+      return;
+    }
+
+    const position = [latitude, longitude];
+
+    const safeBearing = Number.isFinite(bearing)
+      ? bearing
+      : 0;
+
+    const safeLabel = String(
+      truckLabel || 'Garbage Truck'
+    );
+
+    const icon = L.divIcon({
+      className: 'truck-marker-icon',
+      html: \`
+        <div class="truck-marker-pulse">
+          <div class="truck-marker-shell">
+            <span
+              class="truck-marker-glyph"
+              style="transform: rotate(\${safeBearing}deg)"
+            >🚛</span>
+          </div>
+        </div>
+      \`,
+      iconSize: [58, 58],
+      iconAnchor: [29, 29]
+    });
+
+    if (!truckMarker) {
+      truckMarker = L.marker(position, {
+        icon,
+        zIndexOffset: 1000,
+        riseOnHover: true
+      }).addTo(map);
+
+      const popup = document.createElement('div');
+      const heading = document.createElement('b');
+
+      heading.textContent = safeLabel;
+
+      const status = document.createElement('div');
+      status.textContent = 'Live GPS location';
+
+      popup.appendChild(heading);
+      popup.appendChild(status);
+
+      truckMarker.bindPopup(popup);
+
+      sendMessage('LIVE TRUCK MARKER CREATED');
+
+    } else {
+      truckMarker.setLatLng(position);
+      truckMarker.setIcon(icon);
+
+      const popup = document.createElement('div');
+      const heading = document.createElement('b');
+
+      heading.textContent = safeLabel;
+
+      const status = document.createElement('div');
+      status.textContent = 'Live GPS location';
+
+      popup.appendChild(heading);
+      popup.appendChild(status);
+
+      truckMarker.setPopupContent(popup);
+    }
+
+  } catch (error) {
+    sendMessage(
+      'TRUCK MARKER ERROR: ' + error.message
+    );
+  }
+};
+
+// --------------------------------------------------
+// CLEAR TRUCK MARKER
+// --------------------------------------------------
+
+window.clearTruckLocation = function() {
+  try {
+    if (map && truckMarker) {
+      map.removeLayer(truckMarker);
+      truckMarker = null;
+    }
+  } catch (error) {
+    sendMessage(
+      'TRUCK MARKER CLEAR ERROR: ' + error.message
     );
   }
 };
@@ -299,7 +477,6 @@ function initializeMap() {
         stop.longitude
       ]);
 
-      // Draw route line.
       if (coordinates.length > 1) {
         L.polyline(coordinates, {
           color: '#1769AA',
@@ -308,7 +485,6 @@ function initializeMap() {
         }).addTo(map);
       }
 
-      // Draw pickup point markers.
       validStops.forEach(stop => {
         const marker = L.circleMarker(
           [stop.latitude, stop.longitude],
@@ -335,7 +511,6 @@ function initializeMap() {
         marker.bindPopup(popup);
       });
 
-      // Initial route view.
       if (coordinates.length === 1) {
         map.setView(coordinates[0], 16);
       } else {
@@ -345,7 +520,6 @@ function initializeMap() {
       }
     }
 
-    // Tell React Native when the map is ready.
     setTimeout(function() {
       map.invalidateSize();
 
@@ -395,27 +569,35 @@ export function MapScreen({
     'Confirm only after pickup is complete'
   );
 
-  // Resident panel.
-  const [residentExpanded, setResidentExpanded] = useState(false);
-
   // Route data.
   const [routeData, setRouteData] = useState(null);
   const [loadingRoute, setLoadingRoute] = useState(true);
   const [routeError, setRouteError] = useState('');
 
-  // Resident GPS.
+  // Map and resident GPS.
   const webViewRef = useRef(null);
   const locationWatcherRef = useRef(null);
 
   const hasCenteredResident = useRef(false);
   const lastRecenterToken = useRef(0);
+  const lastGeocodedLocation = useRef(null);
 
   const [residentLocation, setResidentLocation] = useState(null);
+
   const [residentLocationStatus, setResidentLocationStatus] =
     useState('Getting your location...');
 
+  const [residentAddress, setResidentAddress] = useState(
+    'Finding nearby street...'
+  );
+
   const [mapReady, setMapReady] = useState(false);
   const [recenterToken, setRecenterToken] = useState(0);
+
+  // Live truck location.
+  const [liveTruck, setLiveTruck] = useState(null);
+  const [truckLocationStatus, setTruckLocationStatus] =
+    useState('Waiting for truck GPS...');
 
   const isDriver = state.userRole === USER_ROLES.DRIVER;
   const isResident = state.userRole === USER_ROLES.RESIDENT;
@@ -481,7 +663,6 @@ export function MapScreen({
     let cancelled = false;
 
     async function startResidentLocation() {
-      // GPS location is only used for residents.
       if (!isResident) {
         setResidentLocation(null);
         setResidentLocationStatus(
@@ -511,7 +692,6 @@ export function MapScreen({
           'Finding your location...'
         );
 
-        // Get the first accurate location.
         const initialLocation =
           await Location.getCurrentPositionAsync({
             accuracy: Location.Accuracy.High,
@@ -530,7 +710,6 @@ export function MapScreen({
           initialLocation.coords
         );
 
-        // Continue watching resident location.
         const watcher = await Location.watchPositionAsync(
           {
             accuracy: Location.Accuracy.High,
@@ -545,17 +724,9 @@ export function MapScreen({
             setResidentLocationStatus(
               'Your location is active.'
             );
-
-            console.log(
-              'RESIDENT LOCATION UPDATE:',
-              location.coords.latitude,
-              location.coords.longitude
-            );
           }
         );
 
-        // Prevent a watcher from remaining active after
-        // the resident leaves the screen.
         if (cancelled) {
           watcher.remove();
         } else {
@@ -587,6 +758,97 @@ export function MapScreen({
       }
     };
   }, [isResident]);
+
+  // --------------------------------------------------
+  // RESIDENT STREET / AREA LABEL
+  // NO HOUSE NUMBER
+  // --------------------------------------------------
+
+  useEffect(() => {
+    if (!isResident || !residentLocation) return;
+
+    const latitude = residentLocation.coords.latitude;
+    const longitude = residentLocation.coords.longitude;
+
+    const currentCoordinates = {
+      latitude,
+      longitude,
+    };
+
+    if (lastGeocodedLocation.current) {
+      const distance = getDistanceInMeters(
+        lastGeocodedLocation.current,
+        currentCoordinates
+      );
+
+      if (distance < 100) {
+        return;
+      }
+    }
+
+    lastGeocodedLocation.current = currentCoordinates;
+
+    let cancelled = false;
+
+    async function getResidentAddress() {
+      try {
+        const results = await Location.reverseGeocodeAsync({
+          latitude,
+          longitude,
+        });
+
+        if (cancelled || !results?.length) return;
+
+        const address = results[0];
+
+        const street = address.street || '';
+
+        const district =
+          address.district ||
+          address.subregion ||
+          '';
+
+        const city =
+          address.city ||
+          address.region ||
+          '';
+
+        const parts = [...new Set(
+          [street, district, city]
+            .map(value => value?.trim())
+            .filter(Boolean)
+        )];
+
+        if (!cancelled) {
+          setResidentAddress(
+            parts.length > 0
+              ? parts.join(', ')
+              : 'Nearby location'
+          );
+        }
+
+      } catch (error) {
+        console.log(
+          'RESIDENT REVERSE GEOCODING ERROR:',
+          error
+        );
+
+        if (!cancelled) {
+          setResidentAddress('My Location');
+        }
+      }
+    }
+
+    getResidentAddress();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isResident,
+    residentLocation?.coords?.latitude,
+    residentLocation?.coords?.longitude,
+  ]);
 
   // --------------------------------------------------
   // SEND RESIDENT GPS TO LEAFLET
@@ -641,6 +903,159 @@ export function MapScreen({
   ]);
 
   // --------------------------------------------------
+  // DATABASE DATA
+  // --------------------------------------------------
+
+  const pickupSpots = routeData?.pickupSpots || [];
+  const route = routeData?.route;
+  const assignedTruck = routeData?.assignedTruck;
+  const truck = assignedTruck?.truck;
+  const schedules = routeData?.schedules || [];
+
+  const routeName = route?.route_name || 'Route A';
+
+  // --------------------------------------------------
+  // FETCH LIVE TRUCK LOCATION
+  // RESIDENTS ONLY - EVERY 5 SECONDS
+  // --------------------------------------------------
+
+  useEffect(() => {
+    let cancelled = false;
+    let interval = null;
+
+    if (!isResident) {
+      setLiveTruck(null);
+      setTruckLocationStatus('Resident-only live tracking.');
+      return;
+    }
+
+    async function loadLiveTruck() {
+      try {
+        const trucks = await gttmsApi.getLiveTrucks();
+
+        if (cancelled) return;
+
+        const truckId = assignedTruck?.truck?.truck_id;
+
+        let matchingTruck = null;
+
+        if (truckId != null) {
+          matchingTruck = (trucks || []).find(
+            item =>
+              Number(item.truck_id) === Number(truckId)
+          );
+        }
+
+        // Fallback: match the route if the assigned truck ID
+        // is not available in the route data.
+        if (!matchingTruck && routeName) {
+          matchingTruck = (trucks || []).find(
+            item =>
+              String(item.route_name || '').toLowerCase() ===
+              String(routeName).toLowerCase()
+          );
+        }
+
+        if (matchingTruck) {
+          setLiveTruck(matchingTruck);
+          setTruckLocationStatus('Truck location is live.');
+        } else {
+          setLiveTruck(null);
+          setTruckLocationStatus(
+            'Waiting for the driver to share GPS.'
+          );
+        }
+
+      } catch (error) {
+        console.log('LIVE TRUCK FETCH ERROR:', error);
+
+        if (!cancelled) {
+          setTruckLocationStatus(
+            'Unable to retrieve truck GPS.'
+          );
+        }
+      }
+    }
+
+    loadLiveTruck();
+
+    interval = setInterval(loadLiveTruck, 5000);
+
+    return () => {
+      cancelled = true;
+
+      if (interval) {
+        clearInterval(interval);
+      }
+    };
+  }, [
+    isResident,
+    assignedTruck?.truck?.truck_id,
+    routeName,
+  ]);
+
+  // --------------------------------------------------
+  // SEND LIVE TRUCK POSITION TO LEAFLET
+  // --------------------------------------------------
+
+  useEffect(() => {
+    if (!mapReady || !isResident) {
+      return;
+    }
+
+    if (!liveTruck) {
+      webViewRef.current?.injectJavaScript(`
+        if (window.clearTruckLocation) {
+          window.clearTruckLocation();
+        }
+        true;
+      `);
+
+      return;
+    }
+
+    const latitude = Number(liveTruck.latitude);
+    const longitude = Number(liveTruck.longitude);
+
+    const bearing =
+      liveTruck.bearing == null
+        ? 0
+        : Number(liveTruck.bearing);
+
+    const truckLabel = [
+      liveTruck.plate_number || truckName,
+      'Live location'
+    ].join(' • ');
+
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude)
+    ) {
+      return;
+    }
+
+    const javascript = `
+      if (window.updateTruckLocation) {
+        window.updateTruckLocation(
+          ${latitude},
+          ${longitude},
+          ${Number.isFinite(bearing) ? bearing : 0},
+          ${JSON.stringify(truckLabel)}
+        );
+      }
+      true;
+    `;
+
+    webViewRef.current?.injectJavaScript(javascript);
+
+  }, [
+    mapReady,
+    isResident,
+    liveTruck,
+    truckName,
+  ]);
+
+  // --------------------------------------------------
   // THEME
   // --------------------------------------------------
 
@@ -659,16 +1074,8 @@ export function MapScreen({
     : COLORS.slateLabel;
 
   // --------------------------------------------------
-  // DATABASE DATA
+  // ROUTE AND TRUCK DISPLAY DATA
   // --------------------------------------------------
-
-  const pickupSpots = routeData?.pickupSpots || [];
-  const route = routeData?.route;
-  const assignedTruck = routeData?.assignedTruck;
-  const truck = assignedTruck?.truck;
-  const schedules = routeData?.schedules || [];
-
-  const routeName = route?.route_name || 'Route A';
 
   const validPickupSpots = pickupSpots.filter(
     spot =>
@@ -845,7 +1252,7 @@ export function MapScreen({
         }}
       />
 
-      {/* RESIDENT MY LOCATION BUTTON */}
+      {/* RESIDENT LOCATION BUTTON */}
       {isResident && (
         <TouchableOpacity
           style={styles.myLocationButton}
@@ -859,13 +1266,13 @@ export function MapScreen({
             numberOfLines={1}
           >
             {residentLocation
-              ? 'My Location'
+              ? residentAddress
               : residentLocationStatus}
           </Text>
         </TouchableOpacity>
       )}
 
-      {/* GPS STATUS - DRIVER ONLY */}
+      {/* DRIVER GPS STATUS */}
       {isDriver && state.isRouteStarted ? (
         <View style={styles.gpsPill}>
           <View style={styles.greenDot} />
@@ -895,23 +1302,13 @@ export function MapScreen({
         ) : (
           <View
             style={[
-              isResident && !residentExpanded
-                ? styles.residentCompactCard
-                : styles.sheetCard,
+              styles.sheetCard,
               { backgroundColor: cardBg },
             ]}
           >
             <TouchableOpacity
               style={styles.handleHit}
-              onPress={() => {
-                if (isResident) {
-                  setResidentExpanded(
-                    value => !value
-                  );
-                } else {
-                  onToggleSheet();
-                }
-              }}
+              onPress={onToggleSheet}
               activeOpacity={0.8}
             >
               <View style={styles.grabHandle} />
@@ -966,9 +1363,7 @@ export function MapScreen({
               </View>
             ) : isDriver ? (
 
-              // --------------------------------------
               // DRIVER PANEL
-              // --------------------------------------
 
               !state.isRouteStarted ? (
                 <View>
@@ -1142,9 +1537,7 @@ export function MapScreen({
 
             ) : (
 
-              // --------------------------------------
               // RESIDENT PANEL
-              // --------------------------------------
 
               <View>
                 <View style={styles.residentHeader}>
@@ -1180,6 +1573,30 @@ export function MapScreen({
                     </Text>
                   </View>
                 </View>
+
+                <View style={styles.divider} />
+
+                <Text
+                  style={[
+                    styles.residentSectionLabel,
+                    { color: slateLabel },
+                  ]}
+                >
+                  LIVE TRUCK STATUS
+                </Text>
+
+                <Text
+                  style={[
+                    styles.residentScheduleTime,
+                    {
+                      color: liveTruck
+                        ? COLORS.onlineGreen
+                        : slateLabel,
+                    },
+                  ]}
+                >
+                  {truckLocationStatus}
+                </Text>
 
                 <View style={styles.divider} />
 
@@ -1229,62 +1646,6 @@ export function MapScreen({
                     {activeSchedule?.waste_type || 'Not specified'}
                   </Text>
                 </View>
-
-                {/* EXPANDED RESIDENT DETAILS */}
-                {residentExpanded && (
-                  <View style={styles.residentExtraDetails}>
-                    <View style={styles.divider} />
-
-                    <Text
-                      style={[
-                        styles.residentSectionLabel,
-                        { color: slateLabel },
-                      ]}
-                    >
-                      PICKUP POINTS ({totalStops})
-                    </Text>
-
-                    {validPickupSpots.map((spot, index) => (
-                      <View
-                        key={spot.spot_id || index}
-                        style={styles.residentStopRow}
-                      >
-                        <View style={styles.residentStopCode}>
-                          <Text style={styles.residentStopCodeText}>
-                            {getStopCode(index)}
-                          </Text>
-                        </View>
-
-                        <Text
-                          style={[
-                            styles.residentStopText,
-                            { color: textPrimary },
-                          ]}
-                        >
-                          {spot.spot_name}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
-                )}
-
-                <TouchableOpacity
-                  style={styles.residentExpandButton}
-                  activeOpacity={0.8}
-                  onPress={() =>
-                    setResidentExpanded(value => !value)
-                  }
-                >
-                  <Text style={styles.residentExpandText}>
-                    {residentExpanded
-                      ? 'Show Less'
-                      : 'View Pickup Points'}
-                  </Text>
-
-                  <Text style={styles.residentExpandArrow}>
-                    {residentExpanded ? '▲' : '▼'}
-                  </Text>
-                </TouchableOpacity>
               </View>
             )}
           </View>
@@ -1470,17 +1831,6 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
 
-  residentCompactCard: {
-    width: '100%',
-    borderRadius: 16,
-    borderWidth: 2,
-    borderColor: COLORS.borderGrey,
-    paddingHorizontal: 16,
-    paddingTop: 8,
-    paddingBottom: 10,
-    elevation: 6,
-  },
-
   centerAlign: {
     alignItems: 'center',
   },
@@ -1618,12 +1968,6 @@ const styles = StyleSheet.create({
   },
 
   // RESIDENT PANEL
-  residentStopText: {
-    fontSize: 13,
-    fontWeight: '700',
-    flex: 1,
-  },
-
   residentHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1706,98 +2050,6 @@ const styles = StyleSheet.create({
   residentWasteType: {
     fontSize: 13,
     fontWeight: '900',
-  },
-
-  residentExtraDetails: {
-    marginTop: 4,
-  },
-
-  residentStopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 9,
-    gap: 10,
-  },
-
-  residentStopCode: {
-    width: 25,
-    height: 25,
-    borderRadius: 13,
-    backgroundColor: COLORS.spotOrangeVivid,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
-  residentStopCodeText: {
-    color: '#FFFFFF',
-    fontSize: 11,
-    fontWeight: '900',
-  },
-
-  residentExpandButton: {
-    borderTopWidth: 1,
-    borderTopColor: COLORS.borderGrey,
-    marginTop: 11,
-    paddingTop: 10,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 8,
-  },
-
-  residentExpandText: {
-    color: COLORS.brandBlue,
-    fontSize: 12,
-    fontWeight: '900',
-  },
-
-  residentExpandArrow: {
-    color: COLORS.brandBlue,
-    fontSize: 10,
-  },
-
-  // GENERAL
-  vertSep: {
-    width: 1.5,
-    height: 18,
-    backgroundColor: COLORS.borderGrey,
-  },
-
-  fillBox: {
-    width: '100%',
-    height: 42,
-    borderWidth: 1.5,
-    borderColor: '#000000',
-    borderRadius: 6,
-    marginTop: 14,
-    marginBottom: 4,
-    justifyContent: 'center',
-    alignItems: 'center',
-    overflow: 'hidden',
-    backgroundColor: '#FFFFFF',
-  },
-
-  fillBar: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    bottom: 0,
-    backgroundColor: COLORS.brandBlue,
-  },
-
-  fillLabel: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: 0,
-    bottom: 0,
-    textAlign: 'center',
-    textAlignVertical: 'center',
-    color: '#000000',
-    fontSize: 15,
-    fontWeight: '900',
-    zIndex: 2,
-    elevation: 3,
   },
 
   // LOADING AND ERRORS

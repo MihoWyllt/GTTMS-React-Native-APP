@@ -121,6 +121,70 @@ async function getAssignedTruck(routeId = DEFAULT_ROUTE_ID) {
 }
 
 // --------------------------------------------------
+// DRIVER GPS UPLOAD
+// --------------------------------------------------
+
+async function sendDriverGps({
+  tripId,
+  latitude,
+  longitude,
+  speed,
+  bearing,
+}) {
+  if (!tripId) {
+    throw new Error('Cannot upload GPS: active trip ID is missing.');
+  }
+
+  if (
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude)
+  ) {
+    throw new Error('Cannot upload GPS: invalid coordinates.');
+  }
+
+  // IMPORTANT:
+  // Do not use .select() here.
+  // The driver only needs INSERT permission.
+  // Returning the inserted row would require SELECT permission.
+  const { error } = await supabase
+    .from('gps_telemetry')
+    .insert({
+      trip_id: tripId,
+      latitude,
+      longitude,
+      speed: Number.isFinite(speed) ? speed : null,
+      bearing: Number.isFinite(bearing) ? bearing : null,
+    });
+
+  if (error) {
+    console.error('Driver GPS upload failed:', error);
+    throw error;
+  }
+
+  return {
+    synced: true,
+  };
+}
+
+// --------------------------------------------------
+// RESIDENT LIVE TRUCK LOCATIONS
+// --------------------------------------------------
+
+async function getLiveTrucks() {
+  const { data, error } = await supabase
+    .from('v_public_live_trucks')
+    .select('*')
+    .order('recorded_at', { ascending: false });
+
+  if (error) {
+    console.error('Live truck retrieval failed:', error);
+    throw error;
+  }
+
+  return data || [];
+}
+
+// --------------------------------------------------
 // COMPLETE ROUTE DATA
 // --------------------------------------------------
 
@@ -170,6 +234,8 @@ export const gttmsApi = {
   getRouteSchedule,
   getAssignedTruck,
   getRouteData,
+  sendDriverGps,
+  getLiveTrucks,
 
   async syncRegistration(account) {
     return safeRequest('/auth/register', {
@@ -260,7 +326,7 @@ export const gttmsApi = {
     return 0;
   },
 
-    async submitComplaint({ issueType, comments, scheduleId }) {
+  async submitComplaint({ issueType, comments, scheduleId }) {
     const {
       data: { user },
       error: authError,
