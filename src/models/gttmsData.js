@@ -78,11 +78,46 @@ export const WEEK_SCHEDULE = [
 ];
 
 export const ROUTE_A_STOPS = [
-  { code: 'A', name: 'Floodway Bridge Entry, West Bank Rd.', distanceText: '2.2km away', etaText: '18 Minutes' },
-  { code: 'B', name: 'San Andres Gate 2, West Bank Rd.', distanceText: '1.6km away', etaText: '14 Minutes' },
-  { code: 'C', name: 'Cup Street, West Bank Rd.', distanceText: '1km away', etaText: '10 Minutes' },
-  { code: 'D', name: 'Creamer St., West Bank Rd.', distanceText: '0.5km away', etaText: '5 Minutes' },
-  { code: 'E', name: 'Sitio Victoria Turnaround, Cainta', distanceText: '0.2km away', etaText: '2 Minutes' },
+  {
+  code: 'A',
+  name: 'Floodway Bridge Entry, West Bank Rd.',
+  latitude: 14.566449502794274,
+  longitude: 121.10936579724822,
+  distanceText: '2.2km away',
+  etaText: '18 Minutes'
+},
+  {
+  code: 'B',
+  name: 'San Andres Gate 2, West Bank Rd.',
+  latitude: 14.561816117269089,
+  longitude: 121.10845195352226,
+  distanceText: '1.6km away',
+  etaText: '14 Minutes'
+},
+  {
+  code: 'C',
+  name: 'Cup Street (Frost N Cup), West Bank Rd.',
+  latitude: 14.567113376827674,
+  longitude: 121.10509056675049,
+  distanceText: '1km away',
+  etaText: '10 Minutes'
+},
+  {
+  code: 'D',
+  name: 'Creamer St., West Bank Rd.',
+  latitude: 14.554711348340977,
+  longitude: 121.1142654448012,
+  distanceText: '0.5km away',
+  etaText: '5 Minutes'
+},
+  {
+  code: 'E',
+  name: 'Sitio Victoria Turnaround, Cainta',
+  latitude: 14.572531898005396,
+  longitude: 121.12204310722804,
+  distanceText: '0.2km away',
+  etaText: '2 Minutes'
+},
 ];
 
 export const ALERT_LEAD_OPTIONS = [
@@ -110,19 +145,21 @@ export function pruneInactiveAccounts(accounts, nowMs = Date.now()) {
 }
 
 /**
- * Self-registration for Residents (phone + OTP only, no email required).
+ * Self-registration for Residents (no manual Admin resident approval required).
  */
 export function validateResidentRegistration({
   username,
   password,
   confirmPassword,
   phone,
+  email = '',
   otp,
   existingAccounts = [],
 }) {
   const cleanUser = String(username || '').trim();
   const phoneDigits = String(phone || '').replace(/\D/g, '');
   const cleanOtp = String(otp || '').trim();
+  const cleanEmail = String(email || '').trim();
 
   if (cleanUser.length < 3) {
     return { ok: false, message: 'Username must be at least 3 characters.' };
@@ -139,6 +176,9 @@ export function validateResidentRegistration({
   if (phoneDigits.length !== 10 || !phoneDigits.startsWith('9')) {
     return { ok: false, message: 'Enter your 10-digit +63 mobile number (starting with 9).' };
   }
+  if (cleanEmail && !cleanEmail.includes('@')) {
+    return { ok: false, message: 'Enter a valid email address or leave blank.' };
+  }
   if (!/^\d{4}$/.test(cleanOtp)) {
     return { ok: false, message: 'Please enter the 4-digit OTP.' };
   }
@@ -147,6 +187,7 @@ export function validateResidentRegistration({
     username: cleanUser,
     password,
     phone: `+63${phoneDigits}`,
+    email: cleanEmail,
     role: USER_ROLES.RESIDENT,
     staffVerified: true, // Residents self-verify via OTP; only Staff require Admin verification
     lastActiveAt: Date.now(),
@@ -156,85 +197,6 @@ export function validateResidentRegistration({
     ok: true,
     account,
     message: `Resident "${cleanUser}" registered! Connected via REST API.`,
-  };
-}
-
-/**
- * Normalizes Philippine mobile input (917..., 0917..., +63917...) to +63XXXXXXXXXX.
- */
-export function normalizePhPhone(phone) {
-  let digits = String(phone || '').replace(/\D/g, '');
-  if (digits.startsWith('63') && digits.length === 12) {
-    digits = digits.slice(2);
-  } else if (digits.startsWith('0') && digits.length === 11) {
-    digits = digits.slice(1);
-  }
-  if (digits.length !== 10 || !digits.startsWith('9')) {
-    return null;
-  }
-  return `+63${digits}`;
-}
-
-/**
- * Resident-only password reset via OTP sent to registered +63 phone number.
- */
-export function resetResidentPasswordByPhone({
-  phone,
-  otp,
-  newPassword,
-  registeredAccounts = [],
-}) {
-  const normalizedPhone = normalizePhPhone(phone);
-  if (!normalizedPhone) {
-    return { ok: false, message: 'Enter your registered 10-digit +63 mobile number (starting with 9).' };
-  }
-  const cleanOtp = String(otp || '').trim();
-  if (!/^\d{4}$/.test(cleanOtp)) {
-    return { ok: false, message: 'Enter the 4-digit OTP sent to your registered phone number.' };
-  }
-  if (!newPassword || newPassword.length < 6) {
-    return { ok: false, message: 'New password must be at least 6 characters.' };
-  }
-
-  const activeList = pruneInactiveAccounts(registeredAccounts);
-  const hasMatch = activeList.some(
-    (a) => a.role === USER_ROLES.RESIDENT && a.phone === normalizedPhone
-  );
-
-  if (hasMatch) {
-    const updatedAccounts = activeList.map((a) =>
-      a.role === USER_ROLES.RESIDENT && a.phone === normalizedPhone
-        ? { ...a, password: newPassword, lastActiveAt: Date.now() }
-        : a
-    );
-    return {
-      ok: true,
-      updatedAccounts,
-      normalizedPhone,
-      message: `Password reset via OTP verified for ${normalizedPhone}. You can now log in.`,
-    };
-  }
-
-  if (normalizedPhone === '+639171234567') {
-    const demoAccount = {
-      username: 'resident',
-      password: newPassword,
-      phone: normalizedPhone,
-      role: USER_ROLES.RESIDENT,
-      staffVerified: true,
-      lastActiveAt: Date.now(),
-    };
-    return {
-      ok: true,
-      updatedAccounts: [...activeList, demoAccount],
-      normalizedPhone,
-      message: `Demo Resident password updated via OTP for ${normalizedPhone}.`,
-    };
-  }
-
-  return {
-    ok: false,
-    message: `No active resident account found for ${normalizedPhone}.`,
   };
 }
 
@@ -272,6 +234,7 @@ export function authenticateUser({
         subtitle: selectedRole === USER_ROLES.DRIVER ? 'Driver 1 | Truck 3 (Staff Verified)' : 'Registered Resident',
         avatarTag: avatarFromName(found.username),
         phone: found.phone,
+        email: found.email,
       },
       message: `Signed in as ${found.username}.`,
     };
@@ -292,6 +255,7 @@ export function authenticateUser({
         subtitle: expectedDemo.sub,
         avatarTag: avatarFromName(expectedDemo.display),
         phone: '+639171234567',
+        email: `${expectedDemo.user}@gttms.local`,
       },
       message: `Signed in as ${expectedDemo.display}.`,
     };

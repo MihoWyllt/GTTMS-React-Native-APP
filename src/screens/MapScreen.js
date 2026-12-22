@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   StyleSheet,
   Text,
@@ -8,10 +9,11 @@ import {
   View,
 } from 'react-native';
 
+import * as Location from 'expo-location';
 import { WebView } from 'react-native-webview';
 
 import { COLORS } from '../theme/colors';
-import { ROUTE_A_STOPS, USER_ROLES } from '../models/gttmsData';
+import { USER_ROLES } from '../models/gttmsData';
 
 import {
   GttmsOutlinedActionButton,
@@ -20,40 +22,62 @@ import {
 
 import { gttmsApi } from '../services/apiClient';
 
-const MAP_STOPS = [
-  {
-    code: 'A',
-    name: 'Floodway Bridge Entry, West Bank Rd.',
-    latitude: 14.566449502794274,
-    longitude: 121.10936579724822,
-  },
-  {
-    code: 'B',
-    name: 'San Andres Gate 2, West Bank Rd.',
-    latitude: 14.561816117269089,
-    longitude: 121.10845195352226,
-  },
-  {
-    code: 'C',
-    name: 'Cup Street (Frost N Cup), West Bank Rd.',
-    latitude: 14.567113376827674,
-    longitude: 121.10509056675049,
-  },
-  {
-    code: 'D',
-    name: 'Creamer St., West Bank Rd.',
-    latitude: 14.554711348340977,
-    longitude: 121.1142654448012,
-  },
-  {
-    code: 'E',
-    name: 'Sitio Victoria Turnaround, Cainta',
-    latitude: 14.572531898005396,
-    longitude: 121.12204310722804,
-  },
-];
+// --------------------------------------------------
+// HELPERS
+// --------------------------------------------------
 
-const MAP_HTML = `
+function getStopCode(index) {
+  if (index < 26) {
+    return String.fromCharCode(65 + index);
+  }
+
+  return String(index + 1);
+}
+
+function formatTime(time) {
+  if (!time) return '--';
+
+  const parts = time.split(':');
+  const hours = Number(parts[0]);
+  const minutes = parts[1] || '00';
+
+  const period = hours >= 12 ? 'PM' : 'AM';
+  const displayHour = hours % 12 || 12;
+
+  return `${displayHour}:${minutes} ${period}`;
+}
+
+function formatDate(date) {
+  if (!date) return 'No collection date';
+
+  const parsed = new Date(`${date}T00:00:00`);
+
+  if (Number.isNaN(parsed.getTime())) {
+    return date;
+  }
+
+  return parsed.toLocaleDateString('en-PH', {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+// --------------------------------------------------
+// DYNAMIC LEAFLET MAP
+// --------------------------------------------------
+
+function buildMapHtml(pickupSpots = []) {
+  const mapStops = pickupSpots.map((spot, index) => ({
+    code: getStopCode(index),
+    name: spot.spot_name,
+    latitude: Number(spot.latitude),
+    longitude: Number(spot.longitude),
+    order: spot.spot_order,
+  }));
+
+  return `
 <!DOCTYPE html>
 <html>
 <head>
@@ -89,6 +113,25 @@ html, body {
   font-family: Arial, sans-serif;
 }
 
+.leaflet-control-attribution {
+  display: none !important;
+}
+
+.map-credit {
+  position: absolute;
+  bottom: 5px;
+  left: 5px;
+  z-index: 1000;
+  background: rgba(255, 255, 255, 0.85);
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-family: Arial, sans-serif;
+  font-size: 10px;
+  color: #333333;
+  pointer-events: none;
+  user-select: none;
+}
+
 .leaflet-popup-content-wrapper {
   border-radius: 10px;
 }
@@ -103,8 +146,16 @@ html, body {
 <body>
 <div id="map"></div>
 
+<div class="map-credit">
+  © OpenStreetMap contributors
+</div>
+
 <script>
-const stops = ${JSON.stringify(MAP_STOPS)};
+const stops = ${JSON.stringify(mapStops)};
+
+let map = null;
+let residentMarker = null;
+let residentAccuracyCircle = null;
 
 function sendMessage(message) {
   try {
@@ -116,20 +167,82 @@ function sendMessage(message) {
   }
 }
 
-window.onerror = function(message, source, line, column, error) {
-  sendMessage(
-    'MAP JAVASCRIPT ERROR: ' +
-    message +
-    ' | Source: ' + source +
-    ' | Line: ' + line +
-    ' | Column: ' + column +
-    ' | Details: ' + (error ? error.stack : 'Unavailable')
-  );
+// --------------------------------------------------
+// RESIDENT LOCATION MARKER
+// --------------------------------------------------
+
+window.updateResidentLocation = function(
+  latitude,
+  longitude,
+  accuracy,
+  shouldCenter
+) {
+  try {
+    if (!map) return;
+
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      Math.abs(latitude) > 90 ||
+      Math.abs(longitude) > 180
+    ) {
+      return;
+    }
+
+    const position = [latitude, longitude];
+
+    // Create the resident's blue location dot.
+    if (!residentMarker) {
+      residentMarker = L.circleMarker(position, {
+        radius: 9,
+        color: '#FFFFFF',
+        weight: 3,
+        fillColor: '#2583E8',
+        fillOpacity: 1
+      }).addTo(map);
+
+      residentMarker.bindPopup('Your current location');
+    } else {
+      residentMarker.setLatLng(position);
+    }
+
+    // Show approximate GPS accuracy.
+    if (
+      Number.isFinite(accuracy) &&
+      accuracy > 0
+    ) {
+      if (!residentAccuracyCircle) {
+        residentAccuracyCircle = L.circle(position, {
+          radius: accuracy,
+          color: '#2583E8',
+          weight: 1,
+          opacity: 0.4,
+          fillColor: '#2583E8',
+          fillOpacity: 0.10
+        }).addTo(map);
+      } else {
+        residentAccuracyCircle.setLatLng(position);
+        residentAccuracyCircle.setRadius(accuracy);
+      }
+    }
+
+    // Center the map on the resident when requested.
+    if (shouldCenter) {
+      map.setView(position, 18, {
+        animate: true
+      });
+    }
+
+  } catch (error) {
+    sendMessage(
+      'RESIDENT MARKER ERROR: ' + error.message
+    );
+  }
 };
 
-window.addEventListener('unhandledrejection', function(event) {
-  sendMessage('MAP PROMISE ERROR: ' + String(event.reason));
-});
+// --------------------------------------------------
+// INITIALIZE MAP
+// --------------------------------------------------
 
 function initializeMap() {
   try {
@@ -154,14 +267,9 @@ function initializeMap() {
       Math.abs(stop.longitude) <= 180
     );
 
-    if (validStops.length === 0) {
-      sendMessage('ERROR: NO VALID PICKUP COORDINATES');
-      return;
-    }
-
-    const map = L.map(mapElement, {
+    map = L.map(mapElement, {
       zoomControl: true,
-      attributionControl: true
+      attributionControl: false
     });
 
     const tileLayer = L.tileLayer(
@@ -172,11 +280,8 @@ function initializeMap() {
       }
     );
 
-    tileLayer.on('tileerror', function(event) {
-      sendMessage(
-        'OPENSTREETMAP TILE ERROR: ' +
-        (event.tile ? event.tile.src : 'Unknown tile')
-      );
+    tileLayer.on('tileerror', function() {
+      sendMessage('OPENSTREETMAP TILE ERROR');
     });
 
     tileLayer.on('load', function() {
@@ -185,50 +290,78 @@ function initializeMap() {
 
     tileLayer.addTo(map);
 
-    const coordinates = validStops.map(stop => [
-      stop.latitude,
-      stop.longitude
-    ]);
+    if (validStops.length === 0) {
+      map.setView([14.5739, 121.1112], 15);
+      sendMessage('MAP LOADED - NO PICKUP SPOTS');
+    } else {
+      const coordinates = validStops.map(stop => [
+        stop.latitude,
+        stop.longitude
+      ]);
 
-    L.polyline(coordinates, {
-      color: '#1769AA',
-      weight: 5,
-      opacity: 0.95
-    }).addTo(map);
+      // Draw route line.
+      if (coordinates.length > 1) {
+        L.polyline(coordinates, {
+          color: '#1769AA',
+          weight: 5,
+          opacity: 0.95
+        }).addTo(map);
+      }
 
-    validStops.forEach(stop => {
-      L.circleMarker(
-        [stop.latitude, stop.longitude],
-        {
-          radius: 9,
-          color: '#FFFFFF',
-          weight: 3,
-          fillColor: '#F28C28',
-          fillOpacity: 1
-        }
-      )
-      .addTo(map)
-      .bindPopup(
-        '<b>Pickup Point ' + stop.code + '</b><br>' +
-        stop.name
-      );
-    });
+      // Draw pickup point markers.
+      validStops.forEach(stop => {
+        const marker = L.circleMarker(
+          [stop.latitude, stop.longitude],
+          {
+            radius: 9,
+            color: '#FFFFFF',
+            weight: 3,
+            fillColor: '#F28C28',
+            fillOpacity: 1
+          }
+        ).addTo(map);
 
-    map.fitBounds(coordinates, {
-      padding: [35, 35]
-    });
+        const popup = document.createElement('div');
 
+        const heading = document.createElement('b');
+        heading.textContent = 'Pickup Point ' + stop.code;
+
+        const name = document.createElement('div');
+        name.textContent = stop.name;
+
+        popup.appendChild(heading);
+        popup.appendChild(name);
+
+        marker.bindPopup(popup);
+      });
+
+      // Initial route view.
+      if (coordinates.length === 1) {
+        map.setView(coordinates[0], 16);
+      } else {
+        map.fitBounds(coordinates, {
+          padding: [35, 35]
+        });
+      }
+    }
+
+    // Tell React Native when the map is ready.
     setTimeout(function() {
       map.invalidateSize();
-      sendMessage('GTTMS MAP INITIALIZED');
+
+      sendMessage(
+        'GTTMS MAP INITIALIZED - ' +
+        validStops.length +
+        ' DATABASE PICKUP SPOTS'
+      );
+
+      sendMessage('MAP_READY');
+
     }, 1000);
 
   } catch (error) {
     sendMessage(
-      'MAP INITIALIZATION FAILED: ' +
-      error.message +
-      ' | ' +
-      (error.stack || 'No stack available')
+      'MAP INITIALIZATION FAILED: ' + error.message
     );
   }
 }
@@ -244,6 +377,11 @@ function initializeMap() {
 </body>
 </html>
 `;
+}
+
+// --------------------------------------------------
+// MAP SCREEN
+// --------------------------------------------------
 
 export function MapScreen({
   state,
@@ -256,6 +394,255 @@ export function MapScreen({
   const [issueNote, setIssueNote] = useState(
     'Confirm only after pickup is complete'
   );
+
+  // Resident panel.
+  const [residentExpanded, setResidentExpanded] = useState(false);
+
+  // Route data.
+  const [routeData, setRouteData] = useState(null);
+  const [loadingRoute, setLoadingRoute] = useState(true);
+  const [routeError, setRouteError] = useState('');
+
+  // Resident GPS.
+  const webViewRef = useRef(null);
+  const locationWatcherRef = useRef(null);
+
+  const hasCenteredResident = useRef(false);
+  const lastRecenterToken = useRef(0);
+
+  const [residentLocation, setResidentLocation] = useState(null);
+  const [residentLocationStatus, setResidentLocationStatus] =
+    useState('Getting your location...');
+
+  const [mapReady, setMapReady] = useState(false);
+  const [recenterToken, setRecenterToken] = useState(0);
+
+  const isDriver = state.userRole === USER_ROLES.DRIVER;
+  const isResident = state.userRole === USER_ROLES.RESIDENT;
+
+  // --------------------------------------------------
+  // LOAD ROUTE DATA FROM SUPABASE
+  // --------------------------------------------------
+
+  useEffect(() => {
+    let isMounted = true;
+
+    async function loadRoute() {
+      setLoadingRoute(true);
+      setRouteError('');
+
+      try {
+        const result = await gttmsApi.getRouteData(2);
+
+        if (!result.connected) {
+          throw new Error(
+            result.error || 'Unable to load route data.'
+          );
+        }
+
+        if (isMounted) {
+          setRouteData(result.data);
+
+          console.log(
+            'GTTMS MAP DATABASE DATA:',
+            result.data
+          );
+
+          console.log(
+            'GTTMS MAP PICKUP SPOTS:',
+            result.data.pickupSpots
+          );
+        }
+      } catch (error) {
+        console.log('GTTMS MAP DATABASE ERROR:', error);
+
+        if (isMounted) {
+          setRouteError(error.message);
+        }
+      } finally {
+        if (isMounted) {
+          setLoadingRoute(false);
+        }
+      }
+    }
+
+    loadRoute();
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  // --------------------------------------------------
+  // RESIDENT LOCATION PERMISSION AND GPS WATCHER
+  // --------------------------------------------------
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function startResidentLocation() {
+      // GPS location is only used for residents.
+      if (!isResident) {
+        setResidentLocation(null);
+        setResidentLocationStatus(
+          'Location is resident-only.'
+        );
+        return;
+      }
+
+      try {
+        setResidentLocationStatus(
+          'Requesting location permission...'
+        );
+
+        const permission =
+          await Location.requestForegroundPermissionsAsync();
+
+        if (cancelled) return;
+
+        if (permission.status !== 'granted') {
+          setResidentLocationStatus(
+            'Location permission denied.'
+          );
+          return;
+        }
+
+        setResidentLocationStatus(
+          'Finding your location...'
+        );
+
+        // Get the first accurate location.
+        const initialLocation =
+          await Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.High,
+          });
+
+        if (cancelled) return;
+
+        setResidentLocation(initialLocation);
+
+        setResidentLocationStatus(
+          'Your location is active.'
+        );
+
+        console.log(
+          'RESIDENT INITIAL LOCATION:',
+          initialLocation.coords
+        );
+
+        // Continue watching resident location.
+        const watcher = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.High,
+            timeInterval: 5000,
+            distanceInterval: 5,
+          },
+          location => {
+            if (cancelled) return;
+
+            setResidentLocation(location);
+
+            setResidentLocationStatus(
+              'Your location is active.'
+            );
+
+            console.log(
+              'RESIDENT LOCATION UPDATE:',
+              location.coords.latitude,
+              location.coords.longitude
+            );
+          }
+        );
+
+        // Prevent a watcher from remaining active after
+        // the resident leaves the screen.
+        if (cancelled) {
+          watcher.remove();
+        } else {
+          locationWatcherRef.current = watcher;
+        }
+
+      } catch (error) {
+        console.log(
+          'RESIDENT LOCATION ERROR:',
+          error
+        );
+
+        if (!cancelled) {
+          setResidentLocationStatus(
+            'Unable to get your location.'
+          );
+        }
+      }
+    }
+
+    startResidentLocation();
+
+    return () => {
+      cancelled = true;
+
+      if (locationWatcherRef.current) {
+        locationWatcherRef.current.remove();
+        locationWatcherRef.current = null;
+      }
+    };
+  }, [isResident]);
+
+  // --------------------------------------------------
+  // SEND RESIDENT GPS TO LEAFLET
+  // --------------------------------------------------
+
+  useEffect(() => {
+    if (
+      !isResident ||
+      !mapReady ||
+      !residentLocation
+    ) {
+      return;
+    }
+
+    const latitude =
+      residentLocation.coords.latitude;
+
+    const longitude =
+      residentLocation.coords.longitude;
+
+    const accuracy =
+      residentLocation.coords.accuracy || 20;
+
+    const shouldCenter =
+      !hasCenteredResident.current ||
+      recenterToken !== lastRecenterToken.current;
+
+    if (shouldCenter) {
+      hasCenteredResident.current = true;
+      lastRecenterToken.current = recenterToken;
+    }
+
+    const javascript = `
+      if (window.updateResidentLocation) {
+        window.updateResidentLocation(
+          ${latitude},
+          ${longitude},
+          ${accuracy},
+          ${shouldCenter}
+        );
+      }
+      true;
+    `;
+
+    webViewRef.current?.injectJavaScript(javascript);
+
+  }, [
+    isResident,
+    mapReady,
+    residentLocation,
+    recenterToken,
+  ]);
+
+  // --------------------------------------------------
+  // THEME
+  // --------------------------------------------------
 
   const darkMode = state.darkModeEnabled;
 
@@ -271,46 +658,152 @@ export function MapScreen({
     ? COLORS.darkTextSecondary
     : COLORS.slateLabel;
 
-  const isDriver = state.userRole === USER_ROLES.DRIVER;
+  // --------------------------------------------------
+  // DATABASE DATA
+  // --------------------------------------------------
 
-  const safeIdx = Math.max(
+  const pickupSpots = routeData?.pickupSpots || [];
+  const route = routeData?.route;
+  const assignedTruck = routeData?.assignedTruck;
+  const truck = assignedTruck?.truck;
+  const schedules = routeData?.schedules || [];
+
+  const routeName = route?.route_name || 'Route A';
+
+  const validPickupSpots = pickupSpots.filter(
+    spot =>
+      Number.isFinite(Number(spot.latitude)) &&
+      Number.isFinite(Number(spot.longitude))
+  );
+
+  const activeSchedule =
+    schedules.find(
+      schedule => schedule.status === 'scheduled'
+    ) ||
+    schedules[0] ||
+    null;
+
+  const truckName = truck
+    ? `Truck ${truck.truck_id}`
+    : 'No Assigned Truck';
+
+  const truckPlate =
+    truck?.plate_number || 'Not assigned';
+
+  const scheduleDate = activeSchedule
+    ? formatDate(activeSchedule.collection_date)
+    : 'No scheduled collection';
+
+  const scheduleTime = activeSchedule
+    ? `${formatTime(activeSchedule.start_time)} - ${formatTime(activeSchedule.end_time)}`
+    : 'No collection time';
+
+  // --------------------------------------------------
+  // DRIVER STOP PROGRESS
+  // --------------------------------------------------
+
+  const totalStops = validPickupSpots.length;
+
+  const currentIndex = Math.max(
     0,
-    Math.min(
-      state.currentStopIndex || 0,
-      ROUTE_A_STOPS.length - 1
-    )
+    Number(state.currentStopIndex) || 0
   );
 
-  const activeStop = ROUTE_A_STOPS[safeIdx];
-  const nextStop = ROUTE_A_STOPS[safeIdx + 1] || null;
+  const routeCompleted =
+    totalStops > 0 && currentIndex >= totalStops;
 
-  const routePercent = Math.round(
-    (safeIdx * 100) / ROUTE_A_STOPS.length
+  const safeIdx = Math.min(
+    currentIndex,
+    Math.max(totalStops - 1, 0)
   );
+
+  const activeStop = routeCompleted
+    ? null
+    : validPickupSpots[safeIdx] || null;
+
+  const nextStop =
+    activeStop && safeIdx + 1 < totalStops
+      ? validPickupSpots[safeIdx + 1]
+      : null;
+
+  const completedStops = Math.min(
+    currentIndex,
+    totalStops
+  );
+
+  const routePercent = totalStops > 0
+    ? Math.round(
+        (completedStops / totalStops) * 100
+      )
+    : 0;
+
+  // --------------------------------------------------
+  // MAP HTML
+  // --------------------------------------------------
+
+  const mapHtml = buildMapHtml(validPickupSpots);
+
+  // --------------------------------------------------
+  // REPORT ISSUE
+  // --------------------------------------------------
 
   const handleSendIssue = async () => {
     const clean =
-      issueText.trim() || 'West Bank Rd. traffic / road delay';
+      issueText.trim() ||
+      'West Bank Rd. traffic / road delay';
 
     try {
-      await gttmsApi.submitIssueReport({
-        stopCode: activeStop.code,
+      const result = await gttmsApi.submitIssueReport({
+        stopCode: activeStop
+          ? getStopCode(safeIdx)
+          : 'Route',
         description: clean,
       });
 
-      setIssueNote(`Issue logged via REST API: ${clean}`);
+      if (!result.connected) {
+        setIssueNote(
+          'Unable to send issue report. REST API unavailable.'
+        );
+        return;
+      }
+
+      setIssueNote(`Issue logged: ${clean}`);
       setIssueText('');
       setShowIssueModal(false);
+
     } catch (error) {
       console.log('ISSUE REPORT ERROR:', error);
-      setIssueNote('Unable to send issue report. Please try again.');
+
+      setIssueNote(
+        'Unable to send issue report. Please try again.'
+      );
     }
   };
+
+  // --------------------------------------------------
+  // RECENTER RESIDENT MAP
+  // --------------------------------------------------
+
+  const handleRecenterResident = () => {
+    if (!residentLocation) {
+      setResidentLocationStatus(
+        'Waiting for your GPS location...'
+      );
+      return;
+    }
+
+    setRecenterToken(value => value + 1);
+  };
+
+  // --------------------------------------------------
+  // SCREEN
+  // --------------------------------------------------
 
   return (
     <View style={styles.root}>
       <WebView
-        source={{ html: MAP_HTML }}
+        ref={webViewRef}
+        source={{ html: mapHtml }}
         style={styles.map}
         originWhitelist={['*']}
         javaScriptEnabled
@@ -318,22 +811,33 @@ export function MapScreen({
         scrollEnabled={false}
         setSupportMultipleWindows={false}
         mixedContentMode="compatibility"
-        onLoadEnd={() => {
-          console.log('GTTMS WEBVIEW FINISHED LOADING');
+        onLoadStart={() => {
+          setMapReady(false);
         }}
-        onMessage={(event) => {
+        onLoadEnd={() => {
           console.log(
-            'GTTMS MAP MESSAGE:',
-            event.nativeEvent.data
+            'GTTMS WEBVIEW FINISHED LOADING'
           );
         }}
-        onError={(event) => {
+        onMessage={event => {
+          const message = event.nativeEvent.data;
+
+          console.log(
+            'GTTMS MAP MESSAGE:',
+            message
+          );
+
+          if (message === 'MAP_READY') {
+            setMapReady(true);
+          }
+        }}
+        onError={event => {
           console.log(
             'MAP WEBVIEW ERROR:',
             event.nativeEvent
           );
         }}
-        onHttpError={(event) => {
+        onHttpError={event => {
           console.log(
             'MAP HTTP ERROR:',
             event.nativeEvent
@@ -341,9 +845,31 @@ export function MapScreen({
         }}
       />
 
+      {/* RESIDENT MY LOCATION BUTTON */}
+      {isResident && (
+        <TouchableOpacity
+          style={styles.myLocationButton}
+          activeOpacity={0.85}
+          onPress={handleRecenterResident}
+        >
+          <View style={styles.myLocationDot} />
+
+          <Text
+            style={styles.myLocationText}
+            numberOfLines={1}
+          >
+            {residentLocation
+              ? 'My Location'
+              : residentLocationStatus}
+          </Text>
+        </TouchableOpacity>
+      )}
+
+      {/* GPS STATUS - DRIVER ONLY */}
       {isDriver && state.isRouteStarted ? (
         <View style={styles.gpsPill}>
           <View style={styles.greenDot} />
+
           <Text style={styles.gpsPillText}>
             GPS Broadcast Active (5s)
             {state.telemetryQueueNote
@@ -353,6 +879,7 @@ export function MapScreen({
         </View>
       ) : null}
 
+      {/* BOTTOM SHEET */}
       <View style={styles.bottomSheetHost}>
         {!state.isMapSheetExpanded ? (
           <TouchableOpacity
@@ -365,117 +892,53 @@ export function MapScreen({
           >
             <View style={styles.grabHandle} />
           </TouchableOpacity>
-        ) : isDriver ? (
+        ) : (
           <View
             style={[
-              styles.sheetCard,
+              isResident && !residentExpanded
+                ? styles.residentCompactCard
+                : styles.sheetCard,
               { backgroundColor: cardBg },
             ]}
           >
             <TouchableOpacity
               style={styles.handleHit}
-              onPress={onToggleSheet}
+              onPress={() => {
+                if (isResident) {
+                  setResidentExpanded(
+                    value => !value
+                  );
+                } else {
+                  onToggleSheet();
+                }
+              }}
+              activeOpacity={0.8}
             >
               <View style={styles.grabHandle} />
             </TouchableOpacity>
 
-            {!state.isRouteStarted ? (
-              <View>
-                <Text style={styles.blueHeading}>
-                  Route A
-                </Text>
-
-                <Text
-                  style={[
-                    styles.driverAddress,
-                    { color: textPrimary },
-                  ]}
-                >
-                  West Bank Road, San Andres, Cainta, Rizal
-                </Text>
-
-                <View style={styles.spacer14} />
-
-                <GttmsPrimaryButton
-                  text="Start Route"
-                  onPress={onStartRoute}
-                  trailingPlay
+            {/* LOADING */}
+            {loadingRoute ? (
+              <View style={styles.loadingBox}>
+                <ActivityIndicator
+                  size="large"
+                  color={COLORS.brandBlue}
                 />
+
+                <Text
+                  style={[
+                    styles.loadingText,
+                    { color: textPrimary },
+                  ]}
+                >
+                  Loading route from database...
+                </Text>
               </View>
-            ) : (
-              <View>
-                <Text
-                  style={[
-                    styles.metaLabel,
-                    { color: slateLabel },
-                  ]}
-                >
-                  Current Pick-Up Spot -{' '}
-                  <Text
-                    style={{
-                      color: COLORS.spotOrangeVivid,
-                      fontWeight: '800',
-                    }}
-                  >
-                    {activeStop.code}
-                  </Text>
+            ) : routeError ? (
+              <View style={styles.loadingBox}>
+                <Text style={styles.errorText}>
+                  Unable to load route data.
                 </Text>
-
-                <Text
-                  style={[
-                    styles.stopHeadline,
-                    { color: textPrimary },
-                  ]}
-                >
-                  {activeStop.name}
-                </Text>
-
-                <View style={styles.divider} />
-
-                <Text
-                  style={[
-                    styles.nextStopText,
-                    { color: textPrimary },
-                  ]}
-                >
-                  {nextStop
-                    ? `Next: Spot ${nextStop.code} | ${nextStop.name}`
-                    : 'Next: Final Turnaround & Dumpsite Unload'}
-                </Text>
-
-                <View style={styles.progressHeader}>
-                  <Text style={styles.progressLabel}>
-                    {safeIdx} of {ROUTE_A_STOPS.length} stops collected
-                  </Text>
-
-                  <Text style={styles.progressLabel}>
-                    {routePercent}%
-                  </Text>
-                </View>
-
-                <View style={styles.linearTrack}>
-                  <View
-                    style={[
-                      styles.linearFill,
-                      { width: `${routePercent}%` },
-                    ]}
-                  />
-                </View>
-
-                <View style={styles.driverBtnRow}>
-                  <GttmsPrimaryButton
-                    text="Mark As Collected"
-                    onPress={onMarkCollected}
-                    style={styles.flex12}
-                  />
-
-                  <GttmsOutlinedActionButton
-                    text="Report Issue"
-                    onPress={() => setShowIssueModal(true)}
-                    darkMode={darkMode}
-                    style={styles.flex10}
-                  />
-                </View>
 
                 <Text
                   style={[
@@ -483,121 +946,352 @@ export function MapScreen({
                     { color: slateLabel },
                   ]}
                 >
-                  {issueNote}
+                  {routeError}
                 </Text>
               </View>
-            )}
-          </View>
-        ) : (
-          <View
-            style={[
-              styles.sheetCard,
-              styles.centerAlign,
-              { backgroundColor: cardBg },
-            ]}
-          >
-            <TouchableOpacity
-              style={styles.handleHit}
-              onPress={onToggleSheet}
-            >
-              <View style={styles.grabHandle} />
-            </TouchableOpacity>
-
-            <Text style={styles.blueHeading}>
-              Truck 17
-            </Text>
-
-            <Text
-              style={[
-                styles.metaLabel,
-                { color: slateLabel },
-              ]}
-            >
-              Estimated Time of Arrival:
-            </Text>
-
-            <Text
-              style={[
-                styles.etaBig,
-                { color: textPrimary },
-              ]}
-            >
-              {activeStop.etaText}
-            </Text>
-
-            <View style={styles.distanceRow}>
-              <Text
-                style={[
-                  styles.distanceText,
-                  { color: textPrimary },
-                ]}
-              >
-                {activeStop.distanceText}
-              </Text>
-
-              <View style={styles.vertSep} />
-
-              <Text
-                style={[
-                  styles.distanceText,
-                  { color: textPrimary },
-                ]}
-              >
-                Currently at{' '}
-                <Text
-                  style={{
-                    color: COLORS.spotOrange,
-                    fontWeight: '800',
-                  }}
-                >
-                  Pickup Point {activeStop.code}
+            ) : totalStops === 0 ? (
+              <View style={styles.loadingBox}>
+                <Text style={styles.errorText}>
+                  No pickup spots found.
                 </Text>
-              </Text>
-            </View>
 
-            <View
-              style={[
-                styles.fillBox,
-                {
-                  borderColor: darkMode
-                    ? COLORS.borderGrey
-                    : '#000000',
-                },
-              ]}
-            >
-              <View
-                style={[
-                  styles.fillBar,
-                  {
-                    width: `${Math.max(
-                      0,
-                      Math.min(
-                        100,
-                        state.truckFillPercent || 0
-                      )
-                    )}%`,
-                  },
-                ]}
-              />
+                <Text
+                  style={[
+                    styles.footerNote,
+                    { color: slateLabel },
+                  ]}
+                >
+                  Add pickup spots to this route in Supabase.
+                </Text>
+              </View>
+            ) : isDriver ? (
 
-              <Text
-                style={[
-                  styles.fillLabel,
-                  {
-                    color:
-                      state.truckFillPercent >= 45 || darkMode
-                        ? '#FFFFFF'
-                        : COLORS.lightTextPrimary,
-                  },
-                ]}
-              >
-                Truck Is {state.truckFillPercent}% Full
-              </Text>
-            </View>
+              // --------------------------------------
+              // DRIVER PANEL
+              // --------------------------------------
+
+              !state.isRouteStarted ? (
+                <View>
+                  <Text style={styles.blueHeading}>
+                    {routeName}
+                  </Text>
+
+                  <Text
+                    style={[
+                      styles.driverAddress,
+                      { color: textPrimary },
+                    ]}
+                  >
+                    West Bank Road, San Andres, Cainta, Rizal
+                  </Text>
+
+                  <Text
+                    style={[
+                      styles.metaLabel,
+                      { color: slateLabel },
+                    ]}
+                  >
+                    {totalStops} pickup spots loaded from database
+                  </Text>
+
+                  <Text
+                    style={[
+                      styles.metaLabel,
+                      { color: slateLabel },
+                    ]}
+                  >
+                    Assigned: {truckName} ({truckPlate})
+                  </Text>
+
+                  <View style={styles.spacer14} />
+
+                  <GttmsPrimaryButton
+                    text="Start Route"
+                    onPress={onStartRoute}
+                    trailingPlay
+                  />
+                </View>
+              ) : routeCompleted ? (
+                <View>
+                  <Text style={styles.blueHeading}>
+                    Route Completed!
+                  </Text>
+
+                  <Text
+                    style={[
+                      styles.stopHeadline,
+                      { color: textPrimary },
+                    ]}
+                  >
+                    All {totalStops} pickup spots have been collected.
+                  </Text>
+
+                  <View style={styles.progressHeader}>
+                    <Text style={styles.progressLabel}>
+                      {completedStops} of {totalStops} stops collected
+                    </Text>
+
+                    <Text style={styles.progressLabel}>
+                      100%
+                    </Text>
+                  </View>
+
+                  <View style={styles.linearTrack}>
+                    <View
+                      style={[
+                        styles.linearFill,
+                        { width: '100%' },
+                      ]}
+                    />
+                  </View>
+
+                  <Text
+                    style={[
+                      styles.footerNote,
+                      { color: slateLabel },
+                    ]}
+                  >
+                    Route pickup points completed.
+                  </Text>
+                </View>
+              ) : (
+                <View>
+                  <Text
+                    style={[
+                      styles.metaLabel,
+                      { color: slateLabel },
+                    ]}
+                  >
+                    Current Pick-Up Spot -{' '}
+                    <Text
+                      style={{
+                        color: COLORS.spotOrangeVivid,
+                        fontWeight: '800',
+                      }}
+                    >
+                      {getStopCode(safeIdx)}
+                    </Text>
+                  </Text>
+
+                  <Text
+                    style={[
+                      styles.stopHeadline,
+                      { color: textPrimary },
+                    ]}
+                  >
+                    {activeStop?.spot_name}
+                  </Text>
+
+                  <View style={styles.divider} />
+
+                  <Text
+                    style={[
+                      styles.nextStopText,
+                      { color: textPrimary },
+                    ]}
+                  >
+                    {nextStop
+                      ? `Next: Spot ${getStopCode(safeIdx + 1)} | ${nextStop.spot_name}`
+                      : 'Next: Final pickup spot completed'}
+                  </Text>
+
+                  <View style={styles.progressHeader}>
+                    <Text style={styles.progressLabel}>
+                      {completedStops} of {totalStops} stops collected
+                    </Text>
+
+                    <Text style={styles.progressLabel}>
+                      {routePercent}%
+                    </Text>
+                  </View>
+
+                  <View style={styles.linearTrack}>
+                    <View
+                      style={[
+                        styles.linearFill,
+                        { width: `${routePercent}%` },
+                      ]}
+                    />
+                  </View>
+
+                  <View style={styles.driverBtnRow}>
+                    <GttmsPrimaryButton
+                      text="Mark As Collected"
+                      onPress={onMarkCollected}
+                      style={styles.flex12}
+                    />
+
+                    <GttmsOutlinedActionButton
+                      text="Report Issue"
+                      onPress={() => setShowIssueModal(true)}
+                      darkMode={darkMode}
+                      style={styles.flex10}
+                    />
+                  </View>
+
+                  <Text
+                    style={[
+                      styles.footerNote,
+                      { color: slateLabel },
+                    ]}
+                  >
+                    {issueNote}
+                  </Text>
+                </View>
+              )
+
+            ) : (
+
+              // --------------------------------------
+              // RESIDENT PANEL
+              // --------------------------------------
+
+              <View>
+                <View style={styles.residentHeader}>
+                  <View style={styles.residentTruckIcon}>
+                    <Text style={styles.residentTruckIconText}>
+                      🚛
+                    </Text>
+                  </View>
+
+                  <View style={styles.residentTruckInfo}>
+                    <Text
+                      style={[
+                        styles.residentTruckName,
+                        { color: textPrimary },
+                      ]}
+                    >
+                      {truckName}
+                    </Text>
+
+                    <Text
+                      style={[
+                        styles.residentPlate,
+                        { color: slateLabel },
+                      ]}
+                    >
+                      {truckPlate}
+                    </Text>
+                  </View>
+
+                  <View style={styles.routeBadge}>
+                    <Text style={styles.routeBadgeText}>
+                      {routeName}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.divider} />
+
+                <Text
+                  style={[
+                    styles.residentSectionLabel,
+                    { color: slateLabel },
+                  ]}
+                >
+                  NEXT COLLECTION
+                </Text>
+
+                <Text
+                  style={[
+                    styles.residentScheduleDate,
+                    { color: textPrimary },
+                  ]}
+                >
+                  {scheduleDate}
+                </Text>
+
+                <Text
+                  style={[
+                    styles.residentScheduleTime,
+                    { color: COLORS.brandBlue },
+                  ]}
+                >
+                  {scheduleTime}
+                </Text>
+
+                <View style={styles.residentWasteRow}>
+                  <Text
+                    style={[
+                      styles.residentWasteLabel,
+                      { color: slateLabel },
+                    ]}
+                  >
+                    WASTE TYPE
+                  </Text>
+
+                  <Text
+                    style={[
+                      styles.residentWasteType,
+                      { color: textPrimary },
+                    ]}
+                  >
+                    {activeSchedule?.waste_type || 'Not specified'}
+                  </Text>
+                </View>
+
+                {/* EXPANDED RESIDENT DETAILS */}
+                {residentExpanded && (
+                  <View style={styles.residentExtraDetails}>
+                    <View style={styles.divider} />
+
+                    <Text
+                      style={[
+                        styles.residentSectionLabel,
+                        { color: slateLabel },
+                      ]}
+                    >
+                      PICKUP POINTS ({totalStops})
+                    </Text>
+
+                    {validPickupSpots.map((spot, index) => (
+                      <View
+                        key={spot.spot_id || index}
+                        style={styles.residentStopRow}
+                      >
+                        <View style={styles.residentStopCode}>
+                          <Text style={styles.residentStopCodeText}>
+                            {getStopCode(index)}
+                          </Text>
+                        </View>
+
+                        <Text
+                          style={[
+                            styles.residentStopText,
+                            { color: textPrimary },
+                          ]}
+                        >
+                          {spot.spot_name}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
+
+                <TouchableOpacity
+                  style={styles.residentExpandButton}
+                  activeOpacity={0.8}
+                  onPress={() =>
+                    setResidentExpanded(value => !value)
+                  }
+                >
+                  <Text style={styles.residentExpandText}>
+                    {residentExpanded
+                      ? 'Show Less'
+                      : 'View Pickup Points'}
+                  </Text>
+
+                  <Text style={styles.residentExpandArrow}>
+                    {residentExpanded ? '▲' : '▼'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         )}
       </View>
 
+      {/* REPORT ISSUE MODAL */}
       <Modal
         visible={showIssueModal}
         transparent
@@ -621,8 +1315,8 @@ export function MapScreen({
                 { color: slateLabel },
               ]}
             >
-              Log traffic delays, blocked alleys, or truck issues on
-              West Bank Road via REST API:
+              Log traffic delays, blocked alleys, or truck issues
+              on West Bank Road via REST API:
             </Text>
 
             <TextInput
@@ -667,6 +1361,10 @@ export function MapScreen({
   );
 }
 
+// --------------------------------------------------
+// STYLES
+// --------------------------------------------------
+
 const styles = StyleSheet.create({
   root: {
     flex: 1,
@@ -678,6 +1376,40 @@ const styles = StyleSheet.create({
     backgroundColor: '#E5E7EB',
   },
 
+  // RESIDENT LOCATION BUTTON
+  myLocationButton: {
+    position: 'absolute',
+    top: 42,
+    alignSelf: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    paddingHorizontal: 15,
+    paddingVertical: 11,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 9,
+    elevation: 6,
+    zIndex: 20,
+    maxWidth: '85%',
+  },
+
+  myLocationDot: {
+    width: 11,
+    height: 11,
+    borderRadius: 6,
+    backgroundColor: '#2583E8',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+  },
+
+  myLocationText: {
+    color: '#202124',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+
+  // DRIVER GPS STATUS
   gpsPill: {
     position: 'absolute',
     top: 42,
@@ -706,6 +1438,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
 
+  // BOTTOM SHEET
   bottomSheetHost: {
     position: 'absolute',
     bottom: 16,
@@ -737,24 +1470,37 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
 
+  residentCompactCard: {
+    width: '100%',
+    borderRadius: 16,
+    borderWidth: 2,
+    borderColor: COLORS.borderGrey,
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 10,
+    elevation: 6,
+  },
+
   centerAlign: {
     alignItems: 'center',
   },
 
   handleHit: {
     alignSelf: 'center',
-    paddingVertical: 4,
+    paddingVertical: 5,
+    paddingHorizontal: 20,
   },
 
   grabHandle: {
     width: 64,
-    height: 8,
+    height: 7,
     borderRadius: 8,
     backgroundColor: COLORS.handleGrey,
     borderWidth: 1,
     borderColor: COLORS.borderGrey,
   },
 
+  // DRIVER
   blueHeading: {
     marginTop: 8,
     fontSize: 30,
@@ -774,6 +1520,13 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
 
+  scheduleDate: {
+    marginTop: 6,
+    fontSize: 17,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+
   distanceRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -784,37 +1537,8 @@ const styles = StyleSheet.create({
   distanceText: {
     fontSize: 15,
     fontWeight: '700',
-  },
-
-  vertSep: {
-    width: 1.5,
-    height: 18,
-    backgroundColor: COLORS.borderGrey,
-  },
-
-  fillBox: {
-    width: '100%',
-    height: 38,
-    borderWidth: 1.5,
-    marginTop: 14,
-    marginBottom: 4,
-    justifyContent: 'center',
-    overflow: 'hidden',
-  },
-
-  fillBar: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    backgroundColor: COLORS.brandBlue,
-  },
-
-  fillLabel: {
     textAlign: 'center',
-    fontSize: 15,
-    fontWeight: '800',
+    marginTop: 6,
   },
 
   driverAddress: {
@@ -836,6 +1560,7 @@ const styles = StyleSheet.create({
 
   divider: {
     height: 1,
+    width: '100%',
     backgroundColor: COLORS.borderGrey,
     marginVertical: 10,
   },
@@ -892,6 +1617,209 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 
+  // RESIDENT PANEL
+  residentStopText: {
+    fontSize: 13,
+    fontWeight: '700',
+    flex: 1,
+  },
+
+  residentHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 4,
+  },
+
+  residentTruckIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: 'rgba(35, 115, 220, 0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  residentTruckIconText: {
+    fontSize: 23,
+  },
+
+  residentTruckInfo: {
+    flex: 1,
+    marginLeft: 11,
+  },
+
+  residentTruckName: {
+    fontSize: 17,
+    fontWeight: '900',
+  },
+
+  residentPlate: {
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 3,
+  },
+
+  routeBadge: {
+    backgroundColor: COLORS.brandBlue,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 7,
+  },
+
+  routeBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '900',
+  },
+
+  residentSectionLabel: {
+    fontSize: 11,
+    fontWeight: '900',
+    letterSpacing: 0.7,
+    marginBottom: 5,
+  },
+
+  residentScheduleDate: {
+    fontSize: 16,
+    fontWeight: '900',
+  },
+
+  residentScheduleTime: {
+    fontSize: 17,
+    fontWeight: '900',
+    marginTop: 3,
+  },
+
+  residentWasteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 10,
+  },
+
+  residentWasteLabel: {
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 0.7,
+  },
+
+  residentWasteType: {
+    fontSize: 13,
+    fontWeight: '900',
+  },
+
+  residentExtraDetails: {
+    marginTop: 4,
+  },
+
+  residentStopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 9,
+    gap: 10,
+  },
+
+  residentStopCode: {
+    width: 25,
+    height: 25,
+    borderRadius: 13,
+    backgroundColor: COLORS.spotOrangeVivid,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  residentStopCodeText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '900',
+  },
+
+  residentExpandButton: {
+    borderTopWidth: 1,
+    borderTopColor: COLORS.borderGrey,
+    marginTop: 11,
+    paddingTop: 10,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 8,
+  },
+
+  residentExpandText: {
+    color: COLORS.brandBlue,
+    fontSize: 12,
+    fontWeight: '900',
+  },
+
+  residentExpandArrow: {
+    color: COLORS.brandBlue,
+    fontSize: 10,
+  },
+
+  // GENERAL
+  vertSep: {
+    width: 1.5,
+    height: 18,
+    backgroundColor: COLORS.borderGrey,
+  },
+
+  fillBox: {
+    width: '100%',
+    height: 42,
+    borderWidth: 1.5,
+    borderColor: '#000000',
+    borderRadius: 6,
+    marginTop: 14,
+    marginBottom: 4,
+    justifyContent: 'center',
+    alignItems: 'center',
+    overflow: 'hidden',
+    backgroundColor: '#FFFFFF',
+  },
+
+  fillBar: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    bottom: 0,
+    backgroundColor: COLORS.brandBlue,
+  },
+
+  fillLabel: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    textAlign: 'center',
+    textAlignVertical: 'center',
+    color: '#000000',
+    fontSize: 15,
+    fontWeight: '900',
+    zIndex: 2,
+    elevation: 3,
+  },
+
+  // LOADING AND ERRORS
+  loadingBox: {
+    alignItems: 'center',
+    paddingVertical: 20,
+  },
+
+  loadingText: {
+    marginTop: 10,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+
+  errorText: {
+    color: '#D32F2F',
+    fontSize: 16,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+
+  // ISSUE MODAL
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.55)',

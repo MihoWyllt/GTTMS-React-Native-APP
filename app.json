@@ -23,7 +23,13 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-font"
+      "expo-font",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "GTTMS uses your location to broadcast the garbage truck's live position during collection."
+        }
+      ]
     ]
   }
 }

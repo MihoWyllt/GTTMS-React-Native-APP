@@ -37,14 +37,22 @@ export function LoginScreen({
 
   const isDriverRole = selectedRole === USER_ROLES.DRIVER;
 
-  const handleLogin = () => {
-    const res = onLoginSubmit(username, password, selectedRole);
+  const handleLogin = async () => {
+  setStatusMessage('');
+
+  try {
+    const res = await onLoginSubmit(username, password, selectedRole);
+
     if (!res.ok) {
       setStatusMessage(res.message);
     } else {
       setStatusMessage('');
     }
-  };
+  } catch (error) {
+    console.log('LOGIN SCREEN ERROR:', error);
+    setStatusMessage('Unable to log in. Please try again.');
+  }
+};
 
   const handleSendResidentOtp = async () => {
     const digits = resetContact.replace(/\D/g, '');
@@ -440,16 +448,19 @@ const styles = StyleSheet.create({
   spacer12: { height: 12 },
   spacer16: { height: 16 },
   spacer20: { height: 22 },
-  forgotWrap: {
-    alignSelf: 'flex-end',
-    marginTop: 14,
-  },
-  forgotText: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#FFFFFF',
-    textDecorationLine: 'underline',
-  },
+forgotWrap: {
+  alignSelf: 'center',
+  alignItems: 'center',
+  width: '100%',
+  marginTop: 14,
+},
+forgotText: {
+  fontSize: 15,
+  fontWeight: '700',
+  color: '#FFFFFF',
+  textDecorationLine: 'underline',
+  textAlign: 'center',
+},
   errorBanner: {
     width: '100%',
     marginTop: 14,
