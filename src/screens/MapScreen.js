@@ -92,6 +92,15 @@ function getDistanceInMeters(first, second) {
 }
 
 // --------------------------------------------------
+// RESIDENT GPS FILTER SETTINGS
+// --------------------------------------------------
+
+const MAX_RESIDENT_ACCURACY = 35;
+const MIN_RESIDENT_MOVEMENT = 4;
+const MAX_RESIDENT_SPEED = 12;
+const MIN_JUMP_DISTANCE = 60;
+
+// --------------------------------------------------
 // DYNAMIC LEAFLET MAP
 // --------------------------------------------------
 
@@ -168,6 +177,13 @@ html, body {
   line-height: 1.5;
 }
 
+/* RESIDENT LOCATION MARKER */
+
+.resident-marker-icon {
+  background: transparent;
+  border: none;
+}
+
 /* LIVE TRUCK MARKER */
 
 .truck-marker-icon {
@@ -220,6 +236,7 @@ const stops = ${JSON.stringify(mapStops)};
 let map = null;
 let residentMarker = null;
 let residentAccuracyCircle = null;
+let residentAnimationFrame = null;
 let truckMarker = null;
 
 // --------------------------------------------------
@@ -238,6 +255,7 @@ function sendMessage(message) {
 
 // --------------------------------------------------
 // RESIDENT LOCATION MARKER
+// SMOOTH ANIMATION
 // --------------------------------------------------
 
 window.updateResidentLocation = function(
@@ -258,10 +276,10 @@ window.updateResidentLocation = function(
       return;
     }
 
-    const position = [latitude, longitude];
+    const target = L.latLng(latitude, longitude);
 
     if (!residentMarker) {
-      residentMarker = L.circleMarker(position, {
+      residentMarker = L.circleMarker(target, {
         radius: 9,
         color: '#FFFFFF',
         weight: 3,
@@ -270,8 +288,53 @@ window.updateResidentLocation = function(
       }).addTo(map);
 
       residentMarker.bindPopup('Your current location');
+
     } else {
-      residentMarker.setLatLng(position);
+      // Cancel any unfinished animation.
+      if (residentAnimationFrame) {
+        cancelAnimationFrame(residentAnimationFrame);
+        residentAnimationFrame = null;
+      }
+
+      const start = residentMarker.getLatLng();
+
+      const startLatitude = start.lat;
+      const startLongitude = start.lng;
+
+      const startTime = performance.now();
+      const duration = 750;
+
+      function animateMarker(currentTime) {
+        const elapsed = currentTime - startTime;
+        const progress = Math.min(elapsed / duration, 1);
+
+        // Smooth ease-out movement.
+        const easedProgress =
+          1 - Math.pow(1 - progress, 3);
+
+        const currentLatitude =
+          startLatitude +
+          (latitude - startLatitude) * easedProgress;
+
+        const currentLongitude =
+          startLongitude +
+          (longitude - startLongitude) * easedProgress;
+
+        residentMarker.setLatLng([
+          currentLatitude,
+          currentLongitude
+        ]);
+
+        if (progress < 1) {
+          residentAnimationFrame =
+            requestAnimationFrame(animateMarker);
+        } else {
+          residentAnimationFrame = null;
+        }
+      }
+
+      residentAnimationFrame =
+        requestAnimationFrame(animateMarker);
     }
 
     if (
@@ -279,7 +342,7 @@ window.updateResidentLocation = function(
       accuracy > 0
     ) {
       if (!residentAccuracyCircle) {
-        residentAccuracyCircle = L.circle(position, {
+        residentAccuracyCircle = L.circle(target, {
           radius: accuracy,
           color: '#2583E8',
           weight: 1,
@@ -288,13 +351,14 @@ window.updateResidentLocation = function(
           fillOpacity: 0.10
         }).addTo(map);
       } else {
-        residentAccuracyCircle.setLatLng(position);
+        residentAccuracyCircle.setLatLng(target);
         residentAccuracyCircle.setRadius(accuracy);
       }
     }
 
+    // Only center on the first fix or when Recenter is pressed.
     if (shouldCenter) {
-      map.setView(position, 18, {
+      map.setView(target, 18, {
         animate: true
       });
     }
@@ -581,6 +645,7 @@ export function MapScreen({
   const hasCenteredResident = useRef(false);
   const lastRecenterToken = useRef(0);
   const lastGeocodedLocation = useRef(null);
+  const lastAcceptedResidentLocation = useRef(null);
 
   const [residentLocation, setResidentLocation] = useState(null);
 
@@ -657,10 +722,127 @@ export function MapScreen({
 
   // --------------------------------------------------
   // RESIDENT LOCATION PERMISSION AND GPS WATCHER
+  // WITH ACCURACY AND JUMP FILTERS
   // --------------------------------------------------
 
   useEffect(() => {
     let cancelled = false;
+
+    lastAcceptedResidentLocation.current = null;
+
+    function acceptResidentLocation(location) {
+      if (cancelled || !location?.coords) {
+        return;
+      }
+
+      const {
+        latitude,
+        longitude,
+        accuracy,
+      } = location.coords;
+
+      if (
+        !Number.isFinite(latitude) ||
+        !Number.isFinite(longitude) ||
+        Math.abs(latitude) > 90 ||
+        Math.abs(longitude) > 180
+      ) {
+        console.log('RESIDENT GPS: Invalid coordinates ignored.');
+        return;
+      }
+
+      // Reject readings with unreliable accuracy.
+      if (
+        !Number.isFinite(accuracy) ||
+        accuracy <= 0 ||
+        accuracy > MAX_RESIDENT_ACCURACY
+      ) {
+        console.log(
+          'RESIDENT GPS: Poor accuracy ignored:',
+          accuracy
+        );
+
+        setResidentLocationStatus(
+          'GPS signal is weak. Finding a more accurate location...'
+        );
+
+        return;
+      }
+
+      const currentCoordinates = {
+        latitude,
+        longitude,
+      };
+
+      const previous = lastAcceptedResidentLocation.current;
+
+      if (previous) {
+        const distance = getDistanceInMeters(
+          previous.coordinates,
+          currentCoordinates
+        );
+
+        const currentTimestamp =
+          Number(location.timestamp) || Date.now();
+
+        const elapsedSeconds = Math.max(
+          (currentTimestamp - previous.timestamp) / 1000,
+          1
+        );
+
+        // Ignore sudden movements that cannot reasonably be real.
+        const maximumAllowedDistance = Math.max(
+          MIN_JUMP_DISTANCE,
+          elapsedSeconds * MAX_RESIDENT_SPEED
+        );
+
+        if (distance > maximumAllowedDistance) {
+          console.log(
+            'RESIDENT GPS: Sudden location jump ignored.',
+            {
+              distance: Math.round(distance),
+              allowed: Math.round(maximumAllowedDistance),
+              accuracy,
+            }
+          );
+
+          setResidentLocationStatus(
+            'Filtering an inaccurate GPS reading...'
+          );
+
+          return;
+        }
+
+        // Ignore tiny GPS fluctuations while stationary.
+        if (distance < MIN_RESIDENT_MOVEMENT) {
+          setResidentLocationStatus(
+            'Your location is active.'
+          );
+
+          return;
+        }
+      }
+
+      lastAcceptedResidentLocation.current = {
+        coordinates: currentCoordinates,
+        timestamp: Number(location.timestamp) || Date.now(),
+      };
+
+      setResidentLocation(location);
+
+      setResidentLocationStatus(
+        'Your location is active.'
+      );
+
+      console.log(
+        'RESIDENT GPS: Accepted location:',
+        {
+          latitude,
+          longitude,
+          accuracy,
+        }
+      );
+    }
 
     async function startResidentLocation() {
       if (!isResident) {
@@ -689,41 +871,37 @@ export function MapScreen({
         }
 
         setResidentLocationStatus(
-          'Finding your location...'
+          'Finding an accurate GPS location...'
         );
 
-        const initialLocation =
-          await Location.getCurrentPositionAsync({
-            accuracy: Location.Accuracy.High,
-          });
+        // Initial GPS fix.
+        try {
+          const initialLocation =
+            await Location.getCurrentPositionAsync({
+              accuracy: Location.Accuracy.High,
+            });
+
+          if (!cancelled) {
+            acceptResidentLocation(initialLocation);
+          }
+        } catch (error) {
+          console.log(
+            'RESIDENT INITIAL GPS ERROR:',
+            error
+          );
+        }
 
         if (cancelled) return;
 
-        setResidentLocation(initialLocation);
-
-        setResidentLocationStatus(
-          'Your location is active.'
-        );
-
-        console.log(
-          'RESIDENT INITIAL LOCATION:',
-          initialLocation.coords
-        );
-
+        // Continuous GPS updates.
         const watcher = await Location.watchPositionAsync(
           {
             accuracy: Location.Accuracy.High,
             timeInterval: 5000,
-            distanceInterval: 5,
+            distanceInterval: 3,
           },
           location => {
-            if (cancelled) return;
-
-            setResidentLocation(location);
-
-            setResidentLocationStatus(
-              'Your location is active.'
-            );
+            acceptResidentLocation(location);
           }
         );
 
@@ -756,6 +934,8 @@ export function MapScreen({
         locationWatcherRef.current.remove();
         locationWatcherRef.current = null;
       }
+
+      lastAcceptedResidentLocation.current = null;
     };
   }, [isResident]);
 
@@ -914,6 +1094,13 @@ export function MapScreen({
 
   const routeName = route?.route_name || 'Route A';
 
+  const truckName = truck
+    ? `Truck ${truck.truck_id}`
+    : 'No Assigned Truck';
+
+  const truckPlate =
+    truck?.plate_number || 'Not assigned';
+
   // --------------------------------------------------
   // FETCH LIVE TRUCK LOCATION
   // RESIDENTS ONLY - EVERY 5 SECONDS
@@ -1023,7 +1210,8 @@ export function MapScreen({
         : Number(liveTruck.bearing);
 
     const truckLabel = [
-      liveTruck.plate_number || truckName,
+      liveTruck.plate_number ||
+        `Truck ${liveTruck.truck_id || ''}`,
       'Live location'
     ].join(' • ');
 
@@ -1052,7 +1240,6 @@ export function MapScreen({
     mapReady,
     isResident,
     liveTruck,
-    truckName,
   ]);
 
   // --------------------------------------------------
@@ -1089,13 +1276,6 @@ export function MapScreen({
     ) ||
     schedules[0] ||
     null;
-
-  const truckName = truck
-    ? `Truck ${truck.truck_id}`
-    : 'No Assigned Truck';
-
-  const truckPlate =
-    truck?.plate_number || 'Not assigned';
 
   const scheduleDate = activeSchedule
     ? formatDate(activeSchedule.collection_date)
