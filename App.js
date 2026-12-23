@@ -1,3 +1,4 @@
+
 import { supabase } from './src/lib/supabase';
 import React, { useState, useEffect } from 'react';
 import {
@@ -12,7 +13,10 @@ import * as Location from 'expo-location';
 
 import { testSupabaseConnection } from './src/lib/testConnection';
 import { StatusBar } from 'expo-status-bar';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import {
+  SafeAreaProvider,
+  SafeAreaView,
+} from 'react-native-safe-area-context';
 
 import {
   ALERT_LEAD_OPTIONS,
@@ -29,10 +33,15 @@ import {
 } from './src/models/gttmsData';
 
 import { gttmsApi } from './src/services/apiClient';
-import { LoginScreen, SignUpScreen } from './src/screens/AuthScreens';
+import {
+  LoginScreen,
+  SignUpScreen,
+} from './src/screens/AuthScreens';
 import { MapScreen } from './src/screens/MapScreen';
 import { ScheduleScreen } from './src/screens/ScheduleScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { MyLocationScreen } from './src/screens/MyLocationScreen';
+import { ProfileSettingsScreen } from './src/screens/ProfileSettingsScreen';
 import { GttmsBottomNavBar } from './src/components/GttmsComponents';
 import { COLORS } from './src/theme/colors';
 
@@ -59,6 +68,7 @@ const INITIAL_STATE = {
   ttsPromptOnNextStop: false,
   scheduleChangesAlert: true,
   darkModeEnabled: false,
+  language: 'English',
 };
 
 const getLocalDateKey = (date) => {
@@ -88,7 +98,57 @@ const getCollectionSchedule = (date) => {
 
 export default function App() {
   const [registeredAccounts, setRegisteredAccounts] = useState([]);
+  const [isDemoResident, setIsDemoResident] = useState(false);
+  const [showMyLocation, setShowMyLocation] = useState(false);
+  const [showProfileSettings, setShowProfileSettings] = useState(false);
+
   const [uiState, setUiState] = useState(INITIAL_STATE);
+  const [languageReady, setLanguageReady] = useState(false);
+
+  // Load the saved language when the app starts.
+  useEffect(() => {
+    const loadLanguage = async () => {
+      try {
+        const savedLanguage = await AsyncStorage.getItem(
+          '@gttms_language'
+        );
+
+        if (savedLanguage === 'English' || savedLanguage === 'Tagalog') {
+          setUiState((prev) => ({
+            ...prev,
+            language: savedLanguage,
+          }));
+        }
+      } catch (error) {
+        console.log('LANGUAGE LOAD ERROR:', error);
+      } finally {
+        setLanguageReady(true);
+      }
+    };
+
+    loadLanguage();
+  }, []);
+
+  // Save the language whenever the user changes it.
+  useEffect(() => {
+    if (!languageReady) return;
+
+    AsyncStorage.setItem(
+      '@gttms_language',
+      uiState.language
+    ).catch((error) => {
+      console.log('LANGUAGE SAVE ERROR:', error);
+    });
+  }, [uiState.language, languageReady]);
+
+  const handleSelectLanguage = (language) => {
+    if (language !== 'English' && language !== 'Tagalog') return;
+
+    setUiState((prev) => ({
+      ...prev,
+      language,
+    }));
+  };
 
   const [reminderQueue, setReminderQueue] = useState([]);
   const [isDismissingReminder, setIsDismissingReminder] = useState(false);
@@ -254,7 +314,6 @@ export default function App() {
   // REMINDER STORAGE
   // --------------------------------------------------
 
-  // Clear old reminder dismissals ONE TIME.
   useEffect(() => {
     let cancelled = false;
 
@@ -426,13 +485,18 @@ export default function App() {
   // LOGIN
   // --------------------------------------------------
 
-  const handleLoginSubmit = async (username, password, role) => {
+  const handleLoginSubmit = async (
+    username,
+    password,
+    role
+  ) => {
     let auth;
+    let demoResidentLogin = false;
 
-    // DRIVER LOGIN: Authenticate through Supabase.
+    const cleanUsername = String(username || '').trim().toLowerCase();
+
+    // DRIVER LOGIN: Supabase authentication.
     if (role === USER_ROLES.DRIVER) {
-      const cleanUsername = String(username || '').trim().toLowerCase();
-
       if (cleanUsername !== 'driver' || password !== 'truck17') {
         return {
           ok: false,
@@ -455,7 +519,6 @@ export default function App() {
           };
         }
 
-        // Confirm that the Supabase user is linked to a verified driver.
         const { data: driverAccount, error: accountError } =
           await supabase
             .from('account')
@@ -496,8 +559,118 @@ export default function App() {
           message: 'Unable to connect to Supabase.',
         };
       }
-    } else {
-      // RESIDENT LOGIN: Preserve existing authentication.
+    }
+
+    // DEMO RESIDENT: Local authentication only.
+    else if (
+      role === USER_ROLES.RESIDENT &&
+      cleanUsername === 'resident'
+    ) {
+      try {
+        await supabase.auth.signOut();
+      } catch (error) {
+        console.log('DEMO SESSION CLEANUP ERROR:', error);
+      }
+
+      auth = authenticateUser({
+        username: cleanUsername,
+        password,
+        selectedRole: role,
+        registeredAccounts,
+      });
+
+      if (!auth.ok) {
+        return auth;
+      }
+
+      demoResidentLogin = true;
+
+      console.log('DEMO RESIDENT AUTH SUCCESS');
+    }
+
+    // TEST RESIDENT: Existing Supabase account.
+    else if (
+      role === USER_ROLES.RESIDENT &&
+      cleanUsername === 'yani123'
+    ) {
+      try {
+        await supabase.auth.signOut();
+
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: 'ianmasilang123@gmail.com',
+          password,
+        });
+
+        if (error || !data?.user) {
+          console.log('TEST RESIDENT AUTH ERROR:', error?.message);
+
+          return {
+            ok: false,
+            message:
+              error?.message || 'Test Resident authentication failed.',
+          };
+        }
+
+        const { data: residentAccount, error: accountError } =
+          await supabase
+            .from('account')
+            .select('account_id, full_name, role, status')
+            .eq('auth_user_id', data.user.id)
+            .eq('role', 'resident')
+            .maybeSingle();
+
+        if (accountError || !residentAccount) {
+          await supabase.auth.signOut();
+
+          console.log('TEST RESIDENT ACCOUNT CHECK:', accountError);
+
+          return {
+            ok: false,
+            message:
+              accountError?.message ||
+              'Your Supabase login is not linked to a resident account.',
+          };
+        }
+
+        console.log(
+          'TEST RESIDENT AUTH SUCCESS:',
+          residentAccount.full_name,
+          residentAccount.status
+        );
+
+        auth = {
+          ok: true,
+          session: {
+            role: USER_ROLES.RESIDENT,
+            displayName: residentAccount.full_name || 'Resident',
+            subtitle: 'Registered Resident',
+            avatarTag: avatarFromName(
+              residentAccount.full_name || 'Resident'
+            ),
+          },
+          message: 'Signed in to your Supabase test resident account.',
+        };
+
+        demoResidentLogin = false;
+      } catch (error) {
+        console.log('TEST RESIDENT LOGIN ERROR:', error);
+
+        return {
+          ok: false,
+          message:
+            error?.message || 'Unable to connect to Supabase.',
+        };
+      }
+    }
+
+    // Other local resident accounts.
+    else {
+      try {
+        await supabase.auth.signOut();
+      } catch (error) {
+        console.log('LOCAL SESSION CLEANUP ERROR:', error);
+      }
+
       auth = authenticateUser({
         username,
         password,
@@ -508,9 +681,15 @@ export default function App() {
       if (!auth.ok) {
         return auth;
       }
+
+      demoResidentLogin =
+        auth.session.role === USER_ROLES.RESIDENT;
     }
 
-    // Navigate to the main application after successful login.
+    setIsDemoResident(demoResidentLogin);
+    setShowMyLocation(false);
+    setShowProfileSettings(false);
+
     setUiState((prev) => ({
       ...prev,
       authRoute: AUTH_ROUTES.MAIN,
@@ -529,7 +708,11 @@ export default function App() {
   };
 
   // Reset resident password.
-  const handleResetResidentPassword = ({ phone, otp, newPassword }) => {
+  const handleResetResidentPassword = ({
+    phone,
+    otp,
+    newPassword,
+  }) => {
     const res = resetResidentPasswordByPhone({
       phone,
       otp,
@@ -544,9 +727,22 @@ export default function App() {
     return res;
   };
 
-  // Continue as guest.
-  const handleContinueAsGuest = () => {
+  // --------------------------------------------------
+  // GUEST LOGIN
+  // --------------------------------------------------
+
+  const handleContinueAsGuest = async () => {
+    try {
+      await supabase.auth.signOut();
+    } catch (error) {
+      console.log('GUEST SESSION CLEANUP ERROR:', error);
+    }
+
     const guest = buildGuestSession();
+
+    setIsDemoResident(false);
+    setShowMyLocation(false);
+    setShowProfileSettings(false);
 
     setUiState((prev) => ({
       ...prev,
@@ -560,7 +756,10 @@ export default function App() {
     }));
   };
 
-  // Complete resident registration.
+  // --------------------------------------------------
+  // RESIDENT REGISTRATION
+  // --------------------------------------------------
+
   const handleSignUpComplete = (form) => {
     const reg = validateResidentRegistration({
       ...form,
@@ -568,9 +767,14 @@ export default function App() {
     });
 
     if (reg.ok) {
-      setRegisteredAccounts((prev) => [...prev, reg.account]);
+      setRegisteredAccounts((prev) => [
+        ...prev,
+        reg.account,
+      ]);
 
-      gttmsApi.syncRegistration(reg.account);
+      setIsDemoResident(true);
+      setShowMyLocation(false);
+      setShowProfileSettings(false);
 
       setUiState((prev) => ({
         ...prev,
@@ -588,20 +792,63 @@ export default function App() {
   };
 
   // --------------------------------------------------
+  // MY LOCATION / PROFILE SETTINGS NAVIGATION
+  // --------------------------------------------------
+
+  const handleOpenMyLocation = () => {
+    setShowProfileSettings(false);
+    setShowMyLocation(true);
+  };
+
+  const handleBackFromMyLocation = () => {
+    setShowMyLocation(false);
+  };
+
+  const handleOpenProfileSettings = () => {
+    setShowProfileSettings(true);
+  };
+
+  const handleBackFromProfileSettings = () => {
+    setShowProfileSettings(false);
+  };
+
+  // --------------------------------------------------
+  // LOGOUT / RETURN TO LOGIN
+  // --------------------------------------------------
+
+  const handleReturnToLogin = async () => {
+    try {
+      await supabase.auth.signOut();
+    } catch (error) {
+      console.log('LOGOUT ERROR:', error);
+    }
+
+    setIsDemoResident(false);
+    setShowMyLocation(false);
+    setShowProfileSettings(false);
+
+    setUiState({
+      ...INITIAL_STATE,
+      darkModeEnabled: uiState.darkModeEnabled,
+    });
+  };
+
+  // --------------------------------------------------
   // START DRIVER ROUTE
   // --------------------------------------------------
 
   const handleStartRoute = async () => {
     try {
-      const { data: { user }, error: authError } =
-        await supabase.auth.getUser();
+      const {
+        data: { user },
+        error: authError,
+      } = await supabase.auth.getUser();
 
       console.log('START ROUTE AUTH USER:', user?.id);
       console.log('START ROUTE AUTH ERROR:', authError);
 
       console.log('STARTING ROUTE FOR TRUCK 17...');
 
-      // Check whether an active trip already exists.
       const { data: existingTrip, error: checkError } =
         await supabase
           .from('trip')
@@ -614,7 +861,6 @@ export default function App() {
 
       let trip = existingTrip;
 
-      // Create a trip only if one does not already exist.
       if (!trip) {
         const { data, error } = await supabase
           .from('trip')
@@ -690,6 +936,10 @@ export default function App() {
 
   const currentReminder = reminderQueue[0];
 
+  // --------------------------------------------------
+  // MAIN RENDER
+  // --------------------------------------------------
+
   return (
     <SafeAreaProvider>
       <SafeAreaView
@@ -739,9 +989,23 @@ export default function App() {
         ) : (
           <View style={styles.mainShell}>
             <View style={styles.tabBody}>
-              {uiState.activeTab === MAIN_TABS.MAP ? (
+              {showProfileSettings ? (
+                <ProfileSettingsScreen
+                  onBack={handleBackFromProfileSettings}
+                  darkMode={uiState.darkModeEnabled}
+                  isDemoMode={isDemoResident}
+                />
+              ) : showMyLocation ? (
+                <MyLocationScreen
+                  onBack={handleBackFromMyLocation}
+                  onOpenProfileSettings={handleOpenProfileSettings}
+                  darkMode={uiState.darkModeEnabled}
+                  isDemoMode={isDemoResident}
+                />
+              ) : uiState.activeTab === MAIN_TABS.MAP ? (
                 <MapScreen
                   state={uiState}
+                  language={uiState.language}
                   onToggleSheet={() =>
                     setUiState((p) => ({
                       ...p,
@@ -754,6 +1018,7 @@ export default function App() {
               ) : uiState.activeTab === MAIN_TABS.SCHEDULE ? (
                 <ScheduleScreen
                   role={uiState.userRole}
+                  language={uiState.language}
                   selectedDayIndex={uiState.selectedDayIndex}
                   onSelectDay={(idx) =>
                     setUiState((p) => ({
@@ -773,6 +1038,9 @@ export default function App() {
               ) : (
                 <SettingsScreen
                   state={uiState}
+                  language={uiState.language}
+                  onSelectLanguage={handleSelectLanguage}
+                  onEditLocation={handleOpenMyLocation}
                   onEditName={(name) =>
                     setUiState((p) => ({
                       ...p,
@@ -828,36 +1096,29 @@ export default function App() {
                       darkModeEnabled: v,
                     }))
                   }
-                  onLoginFromGuest={() =>
-                    setUiState({
-                      ...INITIAL_STATE,
-                      darkModeEnabled: uiState.darkModeEnabled,
-                    })
-                  }
+                  onLoginFromGuest={handleReturnToLogin}
                   onSignUpFromGuest={() =>
                     setUiState((p) => ({
                       ...p,
                       authRoute: AUTH_ROUTES.SIGN_UP,
                     }))
                   }
-                  onLogoutClick={() =>
-                    setUiState({
-                      ...INITIAL_STATE,
-                      darkModeEnabled: uiState.darkModeEnabled,
-                    })
-                  }
+                  onLogoutClick={handleReturnToLogin}
                 />
               )}
             </View>
 
             <GttmsBottomNavBar
               activeTab={uiState.activeTab}
-              onTabSelected={(tab) =>
+              onTabSelected={(tab) => {
+                setShowMyLocation(false);
+                setShowProfileSettings(false);
+
                 setUiState((p) => ({
                   ...p,
                   activeTab: tab,
-                }))
-              }
+                }));
+              }}
               darkMode={uiState.darkModeEnabled}
             />
           </View>

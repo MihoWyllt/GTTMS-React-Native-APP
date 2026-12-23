@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -22,15 +22,8 @@ import {
 
 import { gttmsApi } from '../services/apiClient';
 
-// --------------------------------------------------
-// HELPERS
-// --------------------------------------------------
-
 function getStopCode(index) {
-  if (index < 26) {
-    return String.fromCharCode(65 + index);
-  }
-
+  if (index < 26) return String.fromCharCode(65 + index);
   return String(index + 1);
 }
 
@@ -40,28 +33,32 @@ function formatTime(time) {
   const parts = time.split(':');
   const hours = Number(parts[0]);
   const minutes = parts[1] || '00';
-
   const period = hours >= 12 ? 'PM' : 'AM';
   const displayHour = hours % 12 || 12;
 
   return `${displayHour}:${minutes} ${period}`;
 }
 
-function formatDate(date) {
-  if (!date) return 'No collection date';
+function formatDate(date, language = 'English') {
+  if (!date) {
+    return language === 'Tagalog'
+      ? 'Walang petsa ng koleksyon'
+      : 'No collection date';
+  }
 
   const parsed = new Date(`${date}T00:00:00`);
 
-  if (Number.isNaN(parsed.getTime())) {
-    return date;
-  }
+  if (Number.isNaN(parsed.getTime())) return date;
 
-  return parsed.toLocaleDateString('en-PH', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  return parsed.toLocaleDateString(
+    language === 'Tagalog' ? 'fil-PH' : 'en-PH',
+    {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    }
+  );
 }
 
 function getDistanceInMeters(first, second) {
@@ -91,27 +88,213 @@ function getDistanceInMeters(first, second) {
   );
 }
 
-// --------------------------------------------------
-// RESIDENT GPS FILTER SETTINGS
-// --------------------------------------------------
+// Supports:
+// 1. Coordinate objects
+// 2. GeoJSON coordinates
+// 3. WKT: POINT(longitude latitude)
+// 4. PostGIS EWKB hexadecimal returned by Supabase
+function parseHomeCoordinates(location) {
+  if (!location) return null;
+
+  if (typeof location === 'object') {
+    if (
+      Array.isArray(location.coordinates) &&
+      location.coordinates.length >= 2
+    ) {
+      const longitude = Number(location.coordinates[0]);
+      const latitude = Number(location.coordinates[1]);
+
+      if (
+        Number.isFinite(latitude) &&
+        Number.isFinite(longitude) &&
+        Math.abs(latitude) <= 90 &&
+        Math.abs(longitude) <= 180
+      ) {
+        return { latitude, longitude };
+      }
+    }
+
+    const latitude = Number(
+      location.latitude ?? location.lat ?? location.y
+    );
+
+    const longitude = Number(
+      location.longitude ??
+      location.lng ??
+      location.lon ??
+      location.x
+    );
+
+    if (
+      Number.isFinite(latitude) &&
+      Number.isFinite(longitude) &&
+      Math.abs(latitude) <= 90 &&
+      Math.abs(longitude) <= 180
+    ) {
+      return { latitude, longitude };
+    }
+
+    return null;
+  }
+
+  const value = String(location).trim();
+
+  // WKT: POINT(longitude latitude)
+  const wktMatch = value.match(
+    /POINT\s*\(\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\)/i
+  );
+
+  if (wktMatch) {
+    const longitude = Number(wktMatch[1]);
+    const latitude = Number(wktMatch[2]);
+
+    if (
+      Number.isFinite(latitude) &&
+      Number.isFinite(longitude) &&
+      Math.abs(latitude) <= 90 &&
+      Math.abs(longitude) <= 180
+    ) {
+      return { latitude, longitude };
+    }
+  }
+
+  // PostGIS EWKB hexadecimal
+  if (
+    /^[0-9A-Fa-f]+$/.test(value) &&
+    value.length === 50
+  ) {
+    try {
+      const bytes = new Uint8Array(
+        value.match(/.{2}/g).map(byte => parseInt(byte, 16))
+      );
+
+      const view = new DataView(bytes.buffer);
+
+      const byteOrder = bytes[0];
+
+      if (byteOrder !== 0 && byteOrder !== 1) {
+        throw new Error('Unsupported PostGIS byte order.');
+      }
+
+      const littleEndian = byteOrder === 1;
+
+      const geometryType = view.getUint32(1, littleEndian);
+      const hasSrid = (geometryType & 0x20000000) !== 0;
+
+      if (!hasSrid) {
+        throw new Error('PostGIS geometry does not contain an SRID.');
+      }
+
+      const srid = view.getUint32(5, littleEndian);
+
+      if (srid !== 4326) {
+        throw new Error(`Unexpected coordinate SRID: ${srid}`);
+      }
+
+      const longitude = view.getFloat64(9, littleEndian);
+      const latitude = view.getFloat64(17, littleEndian);
+
+      if (
+        Number.isFinite(latitude) &&
+        Number.isFinite(longitude) &&
+        Math.abs(latitude) <= 90 &&
+        Math.abs(longitude) <= 180
+      ) {
+        console.log('ETA: PostGIS coordinates successfully decoded:', {
+          latitude,
+          longitude,
+          srid,
+        });
+
+        return { latitude, longitude };
+      }
+    } catch (error) {
+      console.log('ETA: PostGIS coordinate parsing failed:', error);
+    }
+  }
+
+  console.log('ETA: Unsupported or invalid home location format:', value);
+
+  return null;
+}
+
+function formatEta(seconds, language = 'English') {
+  if (!Number.isFinite(seconds) || seconds < 0) return '--';
+
+  const totalMinutes = Math.max(1, Math.round(seconds / 60));
+
+  if (totalMinutes < 60) {
+    return language === 'Tagalog'
+      ? `~${totalMinutes} minuto`
+      : `~${totalMinutes} min`;
+  }
+
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+
+  if (language === 'Tagalog') {
+    return minutes > 0
+      ? `~${hours} oras ${minutes} minuto`
+      : `~${hours} oras`;
+  }
+
+  return minutes > 0
+    ? `~${hours} hr ${minutes} min`
+    : `~${hours} hr`;
+}
+
+function formatDistance(meters) {
+  if (!Number.isFinite(meters)) return '--';
+
+  if (meters < 1000) {
+    return `${Math.round(meters)} m`;
+  }
+
+  return `${(meters / 1000).toFixed(1)} km`;
+}
 
 const MAX_RESIDENT_ACCURACY = 35;
 const MIN_RESIDENT_MOVEMENT = 4;
 const MAX_RESIDENT_SPEED = 12;
 const MIN_JUMP_DISTANCE = 60;
 
-// --------------------------------------------------
-// DYNAMIC LEAFLET MAP
-// --------------------------------------------------
+const ETA_REFRESH_INTERVAL = 30000;
+const EMPTY_PICKUP_SPOTS = [];
 
-function buildMapHtml(pickupSpots = []) {
-  const mapStops = pickupSpots.map((spot, index) => ({
-    code: getStopCode(index),
-    name: spot.spot_name,
-    latitude: Number(spot.latitude),
-    longitude: Number(spot.longitude),
-    order: spot.spot_order,
-  }));
+function buildMapHtml(pickupSpots = [], language = 'English') {
+  const isTagalog = language === 'Tagalog';
+
+  const pickupAddresses = {
+    'West Bank A': '3049 GSIS Rd, Pasig, 1609 Metro Manila',
+    'West Bank B': '44 W Bank Rd, Pasig, 1609 Metro Manila',
+    'West Bank C': '65 W Bank Rd, Pasig, 1609 Metro Manila',
+    'West Bank D': 'H3MV+XC5 Pasig, Metro Manila',
+    'West Bank E': 'H3MV+CHQ Pasig, Metro Manila',
+    'West Bank F': 'H3JV+VRC Pasig, Metro Manila',
+    'West Bank G': 'H3JW+935 Pasig, Metro Manila',
+    'West Bank H': 'H3HW+Q9X Pasig, Metro Manila',
+    'West Bank I': 'H3HW+6R7 Pasig, Metro Manila',
+    'West Bank J': 'H3GX+H7H Pasig, Metro Manila',
+    'West Bank K': 'H4F2+56Q Pasig, Metro Manila',
+  };
+
+  // Sort pickup spots by their actual database collection order.
+  // Generate the A, B, C labels AFTER sorting.
+  const mapStops = pickupSpots
+    .map(spot => ({
+      name: spot.spot_name,
+      address:
+        pickupAddresses[String(spot.spot_name || '').trim()] ||
+        spot.spot_name,
+      latitude: Number(spot.latitude),
+      longitude: Number(spot.longitude),
+      order: Number(spot.spot_order) || 0,
+    }))
+    .sort((a, b) => a.order - b.order)
+    .map((spot, index) => ({
+      ...spot,
+      code: getStopCode(index),
+    }));
 
   return `
 <!DOCTYPE html>
@@ -177,15 +360,7 @@ html, body {
   line-height: 1.5;
 }
 
-/* RESIDENT LOCATION MARKER */
-
-.resident-marker-icon {
-  background: transparent;
-  border: none;
-}
-
-/* LIVE TRUCK MARKER */
-
+.resident-marker-icon,
 .truck-marker-icon {
   background: transparent;
   border: none;
@@ -232,6 +407,14 @@ html, body {
 
 <script>
 const stops = ${JSON.stringify(mapStops)};
+const isTagalog = ${JSON.stringify(isTagalog)};
+
+const mapText = {
+  myLocation: isTagalog ? 'Kasalukuyan mong lokasyon' : 'Your current location',
+  liveGps: isTagalog ? 'Live na lokasyon ng GPS' : 'Live GPS location',
+  pickupPoint: isTagalog ? 'Lugar ng Koleksyon ' : 'Pickup Point ',
+  garbageTruck: isTagalog ? 'Trak ng Basura' : 'Garbage Truck'
+};
 
 let map = null;
 let residentMarker = null;
@@ -239,9 +422,109 @@ let residentAccuracyCircle = null;
 let residentAnimationFrame = null;
 let truckMarker = null;
 
-// --------------------------------------------------
-// WEBVIEW MESSAGE
-// --------------------------------------------------
+let routeLayerGroup = null;
+let routeLine = null;
+let routeBounds = null;
+let routeVisible = false;
+
+let truckPosition = null;
+let hasFittedRoute = false;
+
+// Get the bounds using the truck's current location
+// followed by all pickup spots in collection order.
+function getRouteBounds() {
+  const coordinates = [];
+
+  if (truckPosition) {
+    coordinates.push([
+      truckPosition.latitude,
+      truckPosition.longitude
+    ]);
+  }
+
+  stops.forEach(stop => {
+    if (
+      Number.isFinite(stop.latitude) &&
+      Number.isFinite(stop.longitude) &&
+      Math.abs(stop.latitude) <= 90 &&
+      Math.abs(stop.longitude) <= 180
+    ) {
+      coordinates.push([
+        stop.latitude,
+        stop.longitude
+      ]);
+    }
+  });
+
+  if (coordinates.length === 0) return null;
+
+  return L.latLngBounds(coordinates);
+}
+
+// Draw the route from the truck to pickup points.
+// The first coordinate is always the truck's latest GPS position.
+function updateRouteLine() {
+  if (!routeLine || !truckPosition) return;
+
+  const completeRoute = [
+    [
+      truckPosition.latitude,
+      truckPosition.longitude
+    ],
+    ...stops
+      .filter(stop =>
+        Number.isFinite(stop.latitude) &&
+        Number.isFinite(stop.longitude) &&
+        Math.abs(stop.latitude) <= 90 &&
+        Math.abs(stop.longitude) <= 180
+      )
+      .map(stop => [
+        stop.latitude,
+        stop.longitude
+      ])
+  ];
+
+  routeLine.setLatLngs(completeRoute);
+
+  routeBounds = getRouteBounds();
+
+  // Fit the map once when the truck first becomes available.
+  // Do not repeatedly move the map every time GPS updates.
+  if (
+    routeVisible &&
+    !hasFittedRoute &&
+    routeBounds &&
+    routeBounds.isValid()
+  ) {
+    map.fitBounds(routeBounds, {
+      padding: [45, 45],
+      maxZoom: 17,
+      animate: true
+    });
+
+    hasFittedRoute = true;
+
+    sendMessage('ROUTE FITTED - TRUCK TO PICKUP SPOTS');
+  }
+}
+
+function fitRouteBounds() {
+  if (!map) return;
+
+  routeBounds = getRouteBounds();
+
+  if (routeBounds && routeBounds.isValid()) {
+    map.fitBounds(routeBounds, {
+      padding: [45, 45],
+      maxZoom: 17,
+      animate: true
+    });
+
+    if (truckPosition) {
+      hasFittedRoute = true;
+    }
+  }
+}
 
 function sendMessage(message) {
   try {
@@ -253,10 +536,37 @@ function sendMessage(message) {
   }
 }
 
-// --------------------------------------------------
-// RESIDENT LOCATION MARKER
-// SMOOTH ANIMATION
-// --------------------------------------------------
+window.toggleResidentRoute = function(show) {
+  try {
+    if (!map || !routeLayerGroup) {
+      sendMessage('ROUTE NOT READY');
+      return;
+    }
+
+    routeVisible = Boolean(show);
+
+    if (routeVisible) {
+      if (!map.hasLayer(routeLayerGroup)) {
+        routeLayerGroup.addTo(map);
+      }
+
+      hasFittedRoute = false;
+      fitRouteBounds();
+
+      // If the truck has not sent GPS yet, the map initially
+      // displays the pickup spots. It will fit again when GPS arrives.
+      sendMessage('RESIDENT ROUTE SHOWN');
+    } else {
+      if (map.hasLayer(routeLayerGroup)) {
+        map.removeLayer(routeLayerGroup);
+      }
+
+      sendMessage('RESIDENT ROUTE HIDDEN');
+    }
+  } catch (error) {
+    sendMessage('ROUTE TOGGLE ERROR: ' + error.message);
+  }
+};
 
 window.updateResidentLocation = function(
   latitude,
@@ -272,9 +582,7 @@ window.updateResidentLocation = function(
       !Number.isFinite(longitude) ||
       Math.abs(latitude) > 90 ||
       Math.abs(longitude) > 180
-    ) {
-      return;
-    }
+    ) return;
 
     const target = L.latLng(latitude, longitude);
 
@@ -287,30 +595,23 @@ window.updateResidentLocation = function(
         fillOpacity: 1
       }).addTo(map);
 
-      residentMarker.bindPopup('Your current location');
-
+      residentMarker.bindPopup(mapText.myLocation);
     } else {
-      // Cancel any unfinished animation.
       if (residentAnimationFrame) {
         cancelAnimationFrame(residentAnimationFrame);
         residentAnimationFrame = null;
       }
 
       const start = residentMarker.getLatLng();
-
       const startLatitude = start.lat;
       const startLongitude = start.lng;
-
       const startTime = performance.now();
       const duration = 750;
 
       function animateMarker(currentTime) {
         const elapsed = currentTime - startTime;
         const progress = Math.min(elapsed / duration, 1);
-
-        // Smooth ease-out movement.
-        const easedProgress =
-          1 - Math.pow(1 - progress, 3);
+        const easedProgress = 1 - Math.pow(1 - progress, 3);
 
         const currentLatitude =
           startLatitude +
@@ -337,10 +638,7 @@ window.updateResidentLocation = function(
         requestAnimationFrame(animateMarker);
     }
 
-    if (
-      Number.isFinite(accuracy) &&
-      accuracy > 0
-    ) {
+    if (Number.isFinite(accuracy) && accuracy > 0) {
       if (!residentAccuracyCircle) {
         residentAccuracyCircle = L.circle(target, {
           radius: accuracy,
@@ -356,29 +654,24 @@ window.updateResidentLocation = function(
       }
     }
 
-    // Only center on the first fix or when Recenter is pressed.
     if (shouldCenter) {
-      map.setView(target, 18, {
-        animate: true
-      });
+      map.setView(target, 18, { animate: true });
     }
-
   } catch (error) {
-    sendMessage(
-      'RESIDENT MARKER ERROR: ' + error.message
-    );
+    sendMessage('RESIDENT MARKER ERROR: ' + error.message);
   }
 };
 
-// --------------------------------------------------
-// LIVE TRUCK MARKER
-// --------------------------------------------------
+// DRIVER AND RESIDENT TRUCK MARKER
+// The route line is redrawn whenever the truck GPS position changes.
+// The route begins at the truck and continues through the pickup spots.
 
 window.updateTruckLocation = function(
   latitude,
   longitude,
   bearing,
-  truckLabel
+  truckLabel,
+  shouldCenter
 ) {
   try {
     if (!map) return;
@@ -388,19 +681,19 @@ window.updateTruckLocation = function(
       !Number.isFinite(longitude) ||
       Math.abs(latitude) > 90 ||
       Math.abs(longitude) > 180
-    ) {
-      return;
-    }
+    ) return;
 
     const position = [latitude, longitude];
-
-    const safeBearing = Number.isFinite(bearing)
-      ? bearing
-      : 0;
-
+    const safeBearing = Number.isFinite(bearing) ? bearing : 0;
     const safeLabel = String(
-      truckLabel || 'Garbage Truck'
+      truckLabel || mapText.garbageTruck
     );
+
+    // Save the latest truck GPS position for the route line.
+    truckPosition = {
+      latitude,
+      longitude
+    };
 
     const icon = L.divIcon({
       className: 'truck-marker-icon',
@@ -418,6 +711,16 @@ window.updateTruckLocation = function(
       iconAnchor: [29, 29]
     });
 
+    const popup = document.createElement('div');
+    const heading = document.createElement('b');
+    heading.textContent = safeLabel;
+
+    const status = document.createElement('div');
+    status.textContent = mapText.liveGps;
+
+    popup.appendChild(heading);
+    popup.appendChild(status);
+
     if (!truckMarker) {
       truckMarker = L.marker(position, {
         icon,
@@ -425,49 +728,30 @@ window.updateTruckLocation = function(
         riseOnHover: true
       }).addTo(map);
 
-      const popup = document.createElement('div');
-      const heading = document.createElement('b');
-
-      heading.textContent = safeLabel;
-
-      const status = document.createElement('div');
-      status.textContent = 'Live GPS location';
-
-      popup.appendChild(heading);
-      popup.appendChild(status);
-
       truckMarker.bindPopup(popup);
-
       sendMessage('LIVE TRUCK MARKER CREATED');
-
     } else {
       truckMarker.setLatLng(position);
       truckMarker.setIcon(icon);
-
-      const popup = document.createElement('div');
-      const heading = document.createElement('b');
-
-      heading.textContent = safeLabel;
-
-      const status = document.createElement('div');
-      status.textContent = 'Live GPS location';
-
-      popup.appendChild(heading);
-      popup.appendChild(status);
-
       truckMarker.setPopupContent(popup);
     }
 
+    // Redraw the route starting from the truck's latest GPS.
+    updateRouteLine();
+
+    // When the driver's first GPS arrives, show the complete route
+    // instead of zooming in so closely that the pickup spots disappear.
+    if (shouldCenter && routeVisible) {
+      fitRouteBounds();
+      sendMessage('DRIVER ROUTE CENTERED ON TRUCK AND PICKUP SPOTS');
+    } else if (shouldCenter) {
+      map.setView(position, 17, { animate: true });
+      sendMessage('DRIVER MAP CENTERED ON TRUCK GPS');
+    }
   } catch (error) {
-    sendMessage(
-      'TRUCK MARKER ERROR: ' + error.message
-    );
+    sendMessage('TRUCK MARKER ERROR: ' + error.message);
   }
 };
-
-// --------------------------------------------------
-// CLEAR TRUCK MARKER
-// --------------------------------------------------
 
 window.clearTruckLocation = function() {
   try {
@@ -475,16 +759,21 @@ window.clearTruckLocation = function() {
       map.removeLayer(truckMarker);
       truckMarker = null;
     }
+
+    truckPosition = null;
+    hasFittedRoute = false;
+
+    if (routeLine) {
+      routeLine.setLatLngs([]);
+    }
+
+    routeBounds = getRouteBounds();
+
+    sendMessage('TRUCK LOCATION AND ROUTE START CLEARED');
   } catch (error) {
-    sendMessage(
-      'TRUCK MARKER CLEAR ERROR: ' + error.message
-    );
+    sendMessage('TRUCK MARKER CLEAR ERROR: ' + error.message);
   }
 };
-
-// --------------------------------------------------
-// INITIALIZE MAP
-// --------------------------------------------------
 
 function initializeMap() {
   try {
@@ -532,23 +821,27 @@ function initializeMap() {
 
     tileLayer.addTo(map);
 
+    routeLayerGroup = L.layerGroup();
+    routeBounds = null;
+    routeVisible = false;
+    truckPosition = null;
+    hasFittedRoute = false;
+
+    // Create an initially empty route line.
+    // It will be populated when the truck's live GPS arrives.
+    routeLine = L.polyline([], {
+      color: '#1769AA',
+      weight: 5,
+      opacity: 0.95,
+      lineCap: 'round',
+      lineJoin: 'round'
+    }).addTo(routeLayerGroup);
+
     if (validStops.length === 0) {
       map.setView([14.5739, 121.1112], 15);
       sendMessage('MAP LOADED - NO PICKUP SPOTS');
     } else {
-      const coordinates = validStops.map(stop => [
-        stop.latitude,
-        stop.longitude
-      ]);
-
-      if (coordinates.length > 1) {
-        L.polyline(coordinates, {
-          color: '#1769AA',
-          weight: 5,
-          opacity: 0.95
-        }).addTo(map);
-      }
-
+      // Add pickup markers in database collection order.
       validStops.forEach(stop => {
         const marker = L.circleMarker(
           [stop.latitude, stop.longitude],
@@ -559,15 +852,15 @@ function initializeMap() {
             fillColor: '#F28C28',
             fillOpacity: 1
           }
-        ).addTo(map);
+        ).addTo(routeLayerGroup);
 
         const popup = document.createElement('div');
-
         const heading = document.createElement('b');
-        heading.textContent = 'Pickup Point ' + stop.code;
+
+        heading.textContent = mapText.pickupPoint + stop.code;
 
         const name = document.createElement('div');
-        name.textContent = stop.name;
+        name.textContent = stop.address || stop.name;
 
         popup.appendChild(heading);
         popup.appendChild(name);
@@ -575,13 +868,18 @@ function initializeMap() {
         marker.bindPopup(popup);
       });
 
-      if (coordinates.length === 1) {
-        map.setView(coordinates[0], 16);
-      } else {
-        map.fitBounds(coordinates, {
-          padding: [35, 35]
-        });
-      }
+      // Initially frame the pickup spots.
+      // Once truck GPS arrives, the route bounds will include the truck.
+      const coordinates = validStops.map(stop => [
+        stop.latitude,
+        stop.longitude
+      ]);
+
+      routeBounds = L.latLngBounds(coordinates);
+
+      map.setView(routeBounds.getCenter(), 14);
+
+      sendMessage('PICKUP SPOTS SORTED BY COLLECTION ORDER');
     }
 
     setTimeout(function() {
@@ -594,13 +892,9 @@ function initializeMap() {
       );
 
       sendMessage('MAP_READY');
-
     }, 1000);
-
   } catch (error) {
-    sendMessage(
-      'MAP INITIALIZATION FAILED: ' + error.message
-    );
+    sendMessage('MAP INITIALIZATION FAILED: ' + error.message);
   }
 }
 </script>
@@ -617,30 +911,39 @@ function initializeMap() {
 `;
 }
 
-// --------------------------------------------------
-// MAP SCREEN
-// --------------------------------------------------
-
 export function MapScreen({
   state,
+  language = 'English',
   onToggleSheet,
   onStartRoute,
   onMarkCollected,
 }) {
+  const isTagalog = language === 'Tagalog';
+
+  const tr = (english, tagalog) =>
+    isTagalog ? tagalog : english;
+
   const [showIssueModal, setShowIssueModal] = useState(false);
   const [issueText, setIssueText] = useState('');
   const [issueNote, setIssueNote] = useState(
-    'Confirm only after pickup is complete'
+    tr(
+      'Confirm only after pickup is complete',
+      'Kumpirmahin lamang kapag tapos na ang koleksyon'
+    )
   );
 
-  // Route data.
   const [routeData, setRouteData] = useState(null);
   const [loadingRoute, setLoadingRoute] = useState(true);
   const [routeError, setRouteError] = useState('');
 
-  // Map and resident GPS.
+  const [showResidentRoute, setShowResidentRoute] = useState(false);
+
   const webViewRef = useRef(null);
   const locationWatcherRef = useRef(null);
+
+  // DRIVER GPS REFERENCES
+  const driverLocationWatcherRef = useRef(null);
+  const hasCenteredDriver = useRef(false);
 
   const hasCenteredResident = useRef(false);
   const lastRecenterToken = useRef(0);
@@ -648,28 +951,36 @@ export function MapScreen({
   const lastAcceptedResidentLocation = useRef(null);
 
   const [residentLocation, setResidentLocation] = useState(null);
+  const [driverLocation, setDriverLocation] = useState(null);
 
   const [residentLocationStatus, setResidentLocationStatus] =
-    useState('Getting your location...');
+    useState(tr('Getting your location...', 'Kinukuha ang iyong lokasyon...'));
 
   const [residentAddress, setResidentAddress] = useState(
-    'Finding nearby street...'
+    tr('Finding nearby street...', 'Hinahanap ang kalapit na kalsada...')
   );
 
   const [mapReady, setMapReady] = useState(false);
   const [recenterToken, setRecenterToken] = useState(0);
 
-  // Live truck location.
   const [liveTruck, setLiveTruck] = useState(null);
+  // Keep the last successful truck location during temporary empty API polls.
+  const liveTruckRef = useRef(null);
+
   const [truckLocationStatus, setTruckLocationStatus] =
-    useState('Waiting for truck GPS...');
+    useState(tr('Waiting for truck GPS...', 'Naghihintay ng GPS ng trak...'));
+
+  // ETA STATE
+  const [homeDestination, setHomeDestination] = useState(null);
+  const [etaInfo, setEtaInfo] = useState(null);
+  const [etaStatus, setEtaStatus] = useState(
+    tr('Loading saved home address...', 'Nilo-load ang naka-save na address...')
+  );
 
   const isDriver = state.userRole === USER_ROLES.DRIVER;
   const isResident = state.userRole === USER_ROLES.RESIDENT;
 
-  // --------------------------------------------------
-  // LOAD ROUTE DATA FROM SUPABASE
-  // --------------------------------------------------
+  // LOAD ROUTE DATA
 
   useEffect(() => {
     let isMounted = true;
@@ -690,26 +1001,15 @@ export function MapScreen({
         if (isMounted) {
           setRouteData(result.data);
 
-          console.log(
-            'GTTMS MAP DATABASE DATA:',
-            result.data
-          );
-
-          console.log(
-            'GTTMS MAP PICKUP SPOTS:',
-            result.data.pickupSpots
-          );
+          console.log('GTTMS MAP DATABASE DATA:', result.data);
+          console.log('GTTMS MAP PICKUP SPOTS:', result.data.pickupSpots);
         }
       } catch (error) {
         console.log('GTTMS MAP DATABASE ERROR:', error);
 
-        if (isMounted) {
-          setRouteError(error.message);
-        }
+        if (isMounted) setRouteError(error.message);
       } finally {
-        if (isMounted) {
-          setLoadingRoute(false);
-        }
+        if (isMounted) setLoadingRoute(false);
       }
     }
 
@@ -720,10 +1020,88 @@ export function MapScreen({
     };
   }, []);
 
-  // --------------------------------------------------
-  // RESIDENT LOCATION PERMISSION AND GPS WATCHER
-  // WITH ACCURACY AND JUMP FILTERS
-  // --------------------------------------------------
+  // LOAD RESIDENT SAVED HOME LOCATION FOR ETA
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadSavedHomeLocation() {
+      if (!isResident) {
+        setHomeDestination(null);
+        setEtaInfo(null);
+        setEtaStatus(
+          tr('Resident-only ETA.', 'Para lamang sa residente ang ETA.')
+        );
+        return;
+      }
+
+      setEtaStatus(
+        tr('Loading saved home address...', 'Nilo-load ang naka-save na address...')
+      );
+
+      try {
+        const profile = await gttmsApi.getResidentLocation();
+
+        if (cancelled) return;
+
+        const savedCoordinates = profile?.house_location;
+
+        console.log('ETA RESIDENT PROFILE:', profile);
+        console.log('ETA HOUSE LOCATION:', savedCoordinates);
+
+        const coordinates = parseHomeCoordinates(savedCoordinates);
+
+        if (!coordinates) {
+          console.log(
+            'ETA: Saved house_location is missing or invalid.',
+            savedCoordinates
+          );
+
+          setHomeDestination(null);
+          setEtaStatus(
+            tr(
+              'Save your home location in Settings to see ETA.',
+              'I-save ang lokasyon ng iyong bahay sa Settings para makita ang ETA.'
+            )
+          );
+          return;
+        }
+
+        const destination = {
+          ...coordinates,
+          address: profile?.house_address || '',
+        };
+
+        setHomeDestination(destination);
+
+        setEtaStatus(
+          tr('Home destination loaded.', 'Na-load ang lokasyon ng bahay.')
+        );
+
+        console.log('ETA HOME DESTINATION:', destination);
+      } catch (error) {
+        console.log('ETA HOME LOCATION ERROR:', error);
+
+        if (!cancelled) {
+          setHomeDestination(null);
+          setEtaStatus(
+            tr(
+              'Unable to load saved home address.',
+              'Hindi ma-load ang naka-save na address ng bahay.'
+            )
+          );
+        }
+      }
+    }
+
+    loadSavedHomeLocation();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isResident, isTagalog]);
+
+  // RESIDENT GPS
 
   useEffect(() => {
     let cancelled = false;
@@ -731,15 +1109,9 @@ export function MapScreen({
     lastAcceptedResidentLocation.current = null;
 
     function acceptResidentLocation(location) {
-      if (cancelled || !location?.coords) {
-        return;
-      }
+      if (cancelled || !location?.coords) return;
 
-      const {
-        latitude,
-        longitude,
-        accuracy,
-      } = location.coords;
+      const { latitude, longitude, accuracy } = location.coords;
 
       if (
         !Number.isFinite(latitude) ||
@@ -751,29 +1123,24 @@ export function MapScreen({
         return;
       }
 
-      // Reject readings with unreliable accuracy.
       if (
         !Number.isFinite(accuracy) ||
         accuracy <= 0 ||
         accuracy > MAX_RESIDENT_ACCURACY
       ) {
-        console.log(
-          'RESIDENT GPS: Poor accuracy ignored:',
-          accuracy
-        );
+        console.log('RESIDENT GPS: Poor accuracy ignored:', accuracy);
 
         setResidentLocationStatus(
-          'GPS signal is weak. Finding a more accurate location...'
+          tr(
+            'GPS signal is weak. Finding a more accurate location...',
+            'Mahina ang GPS signal. Naghahanap ng mas tumpak na lokasyon...'
+          )
         );
 
         return;
       }
 
-      const currentCoordinates = {
-        latitude,
-        longitude,
-      };
-
+      const currentCoordinates = { latitude, longitude };
       const previous = lastAcceptedResidentLocation.current;
 
       if (previous) {
@@ -790,35 +1157,32 @@ export function MapScreen({
           1
         );
 
-        // Ignore sudden movements that cannot reasonably be real.
         const maximumAllowedDistance = Math.max(
           MIN_JUMP_DISTANCE,
           elapsedSeconds * MAX_RESIDENT_SPEED
         );
 
         if (distance > maximumAllowedDistance) {
-          console.log(
-            'RESIDENT GPS: Sudden location jump ignored.',
-            {
-              distance: Math.round(distance),
-              allowed: Math.round(maximumAllowedDistance),
-              accuracy,
-            }
-          );
+          console.log('RESIDENT GPS: Sudden location jump ignored.', {
+            distance: Math.round(distance),
+            allowed: Math.round(maximumAllowedDistance),
+            accuracy,
+          });
 
           setResidentLocationStatus(
-            'Filtering an inaccurate GPS reading...'
+            tr(
+              'Filtering an inaccurate GPS reading...',
+              'Sinusuri ang hindi tumpak na GPS reading...'
+            )
           );
 
           return;
         }
 
-        // Ignore tiny GPS fluctuations while stationary.
         if (distance < MIN_RESIDENT_MOVEMENT) {
           setResidentLocationStatus(
-            'Your location is active.'
+            tr('Your location is active.', 'Aktibo ang iyong lokasyon.')
           );
-
           return;
         }
       }
@@ -831,31 +1195,31 @@ export function MapScreen({
       setResidentLocation(location);
 
       setResidentLocationStatus(
-        'Your location is active.'
+        tr('Your location is active.', 'Aktibo ang iyong lokasyon.')
       );
 
-      console.log(
-        'RESIDENT GPS: Accepted location:',
-        {
-          latitude,
-          longitude,
-          accuracy,
-        }
-      );
+      console.log('RESIDENT GPS: Accepted location:', {
+        latitude,
+        longitude,
+        accuracy,
+      });
     }
 
     async function startResidentLocation() {
       if (!isResident) {
         setResidentLocation(null);
         setResidentLocationStatus(
-          'Location is resident-only.'
+          tr('Location is resident-only.', 'Para lamang ito sa residente.')
         );
         return;
       }
 
       try {
         setResidentLocationStatus(
-          'Requesting location permission...'
+          tr(
+            'Requesting location permission...',
+            'Humihingi ng pahintulot sa lokasyon...'
+          )
         );
 
         const permission =
@@ -865,44 +1229,38 @@ export function MapScreen({
 
         if (permission.status !== 'granted') {
           setResidentLocationStatus(
-            'Location permission denied.'
+            tr('Location permission denied.', 'Hindi pinayagan ang lokasyon.')
           );
           return;
         }
 
         setResidentLocationStatus(
-          'Finding an accurate GPS location...'
+          tr(
+            'Finding an accurate GPS location...',
+            'Hinahanap ang tumpak na lokasyon ng GPS...'
+          )
         );
 
-        // Initial GPS fix.
         try {
           const initialLocation =
             await Location.getCurrentPositionAsync({
               accuracy: Location.Accuracy.High,
             });
 
-          if (!cancelled) {
-            acceptResidentLocation(initialLocation);
-          }
+          if (!cancelled) acceptResidentLocation(initialLocation);
         } catch (error) {
-          console.log(
-            'RESIDENT INITIAL GPS ERROR:',
-            error
-          );
+          console.log('RESIDENT INITIAL GPS ERROR:', error);
         }
 
         if (cancelled) return;
 
-        // Continuous GPS updates.
         const watcher = await Location.watchPositionAsync(
           {
             accuracy: Location.Accuracy.High,
             timeInterval: 5000,
             distanceInterval: 3,
           },
-          location => {
-            acceptResidentLocation(location);
-          }
+          location => acceptResidentLocation(location)
         );
 
         if (cancelled) {
@@ -910,16 +1268,12 @@ export function MapScreen({
         } else {
           locationWatcherRef.current = watcher;
         }
-
       } catch (error) {
-        console.log(
-          'RESIDENT LOCATION ERROR:',
-          error
-        );
+        console.log('RESIDENT LOCATION ERROR:', error);
 
         if (!cancelled) {
           setResidentLocationStatus(
-            'Unable to get your location.'
+            tr('Unable to get your location.', 'Hindi makuha ang iyong lokasyon.')
           );
         }
       }
@@ -937,12 +1291,119 @@ export function MapScreen({
 
       lastAcceptedResidentLocation.current = null;
     };
-  }, [isResident]);
+  }, [isResident, isTagalog]);
 
-  // --------------------------------------------------
-  // RESIDENT STREET / AREA LABEL
-  // NO HOUSE NUMBER
-  // --------------------------------------------------
+  // DRIVER GPS
+  // Uses the driver's phone GPS for the truck marker while the route is active.
+  // This is for map display only. It does not create or upload telemetry.
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function startDriverLocation() {
+      if (!isDriver || !state.isRouteStarted) {
+        setDriverLocation(null);
+        hasCenteredDriver.current = false;
+        return;
+      }
+
+      try {
+        console.log('DRIVER GPS: Requesting foreground location permission.');
+
+        const permission =
+          await Location.requestForegroundPermissionsAsync();
+
+        if (cancelled) return;
+
+        if (permission.status !== 'granted') {
+          console.log('DRIVER GPS: Location permission denied.');
+          return;
+        }
+
+        try {
+          const initialLocation =
+            await Location.getCurrentPositionAsync({
+              accuracy: Location.Accuracy.High,
+            });
+
+          if (!cancelled && initialLocation?.coords) {
+            const { latitude, longitude } = initialLocation.coords;
+
+            if (
+              Number.isFinite(latitude) &&
+              Number.isFinite(longitude) &&
+              Math.abs(latitude) <= 90 &&
+              Math.abs(longitude) <= 180
+            ) {
+              setDriverLocation(initialLocation);
+
+              console.log('DRIVER GPS: Initial location:', {
+                latitude,
+                longitude,
+                accuracy: initialLocation.coords.accuracy,
+              });
+            }
+          }
+        } catch (error) {
+          console.log('DRIVER INITIAL GPS ERROR:', error);
+        }
+
+        if (cancelled) return;
+
+        const watcher = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.High,
+            timeInterval: 5000,
+            distanceInterval: 3,
+          },
+          location => {
+            if (cancelled || !location?.coords) return;
+
+            const { latitude, longitude } = location.coords;
+
+            if (
+              !Number.isFinite(latitude) ||
+              !Number.isFinite(longitude) ||
+              Math.abs(latitude) > 90 ||
+              Math.abs(longitude) > 180
+            ) {
+              console.log('DRIVER GPS: Invalid coordinates ignored.');
+              return;
+            }
+
+            setDriverLocation(location);
+
+            console.log('DRIVER GPS: Updated location:', {
+              latitude,
+              longitude,
+              accuracy: location.coords.accuracy,
+            });
+          }
+        );
+
+        if (cancelled) {
+          watcher.remove();
+        } else {
+          driverLocationWatcherRef.current = watcher;
+        }
+      } catch (error) {
+        console.log('DRIVER GPS ERROR:', error);
+      }
+    }
+
+    startDriverLocation();
+
+    return () => {
+      cancelled = true;
+
+      if (driverLocationWatcherRef.current) {
+        driverLocationWatcherRef.current.remove();
+        driverLocationWatcherRef.current = null;
+      }
+    };
+  }, [isDriver, state.isRouteStarted]);
+
+  // RESIDENT ADDRESS
 
   useEffect(() => {
     if (!isResident || !residentLocation) return;
@@ -950,10 +1411,7 @@ export function MapScreen({
     const latitude = residentLocation.coords.latitude;
     const longitude = residentLocation.coords.longitude;
 
-    const currentCoordinates = {
-      latitude,
-      longitude,
-    };
+    const currentCoordinates = { latitude, longitude };
 
     if (lastGeocodedLocation.current) {
       const distance = getDistanceInMeters(
@@ -961,9 +1419,7 @@ export function MapScreen({
         currentCoordinates
       );
 
-      if (distance < 100) {
-        return;
-      }
+      if (distance < 100) return;
     }
 
     lastGeocodedLocation.current = currentCoordinates;
@@ -980,18 +1436,9 @@ export function MapScreen({
         if (cancelled || !results?.length) return;
 
         const address = results[0];
-
         const street = address.street || '';
-
-        const district =
-          address.district ||
-          address.subregion ||
-          '';
-
-        const city =
-          address.city ||
-          address.region ||
-          '';
+        const district = address.district || address.subregion || '';
+        const city = address.city || address.region || '';
 
         const parts = [...new Set(
           [street, district, city]
@@ -1003,18 +1450,14 @@ export function MapScreen({
           setResidentAddress(
             parts.length > 0
               ? parts.join(', ')
-              : 'Nearby location'
+              : tr('Nearby location', 'Kalapit na lokasyon')
           );
         }
-
       } catch (error) {
-        console.log(
-          'RESIDENT REVERSE GEOCODING ERROR:',
-          error
-        );
+        console.log('RESIDENT REVERSE GEOCODING ERROR:', error);
 
         if (!cancelled) {
-          setResidentAddress('My Location');
+          setResidentAddress(tr('My Location', 'Aking Lokasyon'));
         }
       }
     }
@@ -1028,29 +1471,17 @@ export function MapScreen({
     isResident,
     residentLocation?.coords?.latitude,
     residentLocation?.coords?.longitude,
+    isTagalog,
   ]);
 
-  // --------------------------------------------------
-  // SEND RESIDENT GPS TO LEAFLET
-  // --------------------------------------------------
+  // SEND RESIDENT GPS TO MAP
 
   useEffect(() => {
-    if (
-      !isResident ||
-      !mapReady ||
-      !residentLocation
-    ) {
-      return;
-    }
+    if (!isResident || !mapReady || !residentLocation) return;
 
-    const latitude =
-      residentLocation.coords.latitude;
-
-    const longitude =
-      residentLocation.coords.longitude;
-
-    const accuracy =
-      residentLocation.coords.accuracy || 20;
+    const latitude = residentLocation.coords.latitude;
+    const longitude = residentLocation.coords.longitude;
+    const accuracy = residentLocation.coords.accuracy || 20;
 
     const shouldCenter =
       !hasCenteredResident.current ||
@@ -1074,19 +1505,11 @@ export function MapScreen({
     `;
 
     webViewRef.current?.injectJavaScript(javascript);
+  }, [isResident, mapReady, residentLocation, recenterToken]);
 
-  }, [
-    isResident,
-    mapReady,
-    residentLocation,
-    recenterToken,
-  ]);
-
-  // --------------------------------------------------
   // DATABASE DATA
-  // --------------------------------------------------
 
-  const pickupSpots = routeData?.pickupSpots || [];
+  const pickupSpots = routeData?.pickupSpots || EMPTY_PICKUP_SPOTS;
   const route = routeData?.route;
   const assignedTruck = routeData?.assignedTruck;
   const truck = assignedTruck?.truck;
@@ -1096,23 +1519,89 @@ export function MapScreen({
 
   const truckName = truck
     ? `Truck ${truck.truck_id}`
-    : 'No Assigned Truck';
+    : tr('No Assigned Truck', 'Walang Nakatalagang Trak');
 
-  const truckPlate =
-    truck?.plate_number || 'Not assigned';
+  const truckPlate = truck?.plate_number ||
+    tr('Not assigned', 'Hindi nakatalaga');
 
-  // --------------------------------------------------
-  // FETCH LIVE TRUCK LOCATION
-  // RESIDENTS ONLY - EVERY 5 SECONDS
-  // --------------------------------------------------
+  // SEND DRIVER'S OWN GPS TO THE TRUCK MARKER
+
+  useEffect(() => {
+    if (
+      !mapReady ||
+      !isDriver ||
+      !state.isRouteStarted ||
+      !driverLocation?.coords
+    ) {
+      if (mapReady && isDriver && !state.isRouteStarted) {
+        webViewRef.current?.injectJavaScript(`
+          if (window.clearTruckLocation) {
+            window.clearTruckLocation();
+          }
+          true;
+        `);
+      }
+
+      return;
+    }
+
+    const { latitude, longitude, heading } = driverLocation.coords;
+
+    const bearing =
+      Number.isFinite(heading) && heading >= 0
+        ? heading
+        : 0;
+
+    const shouldCenter = !hasCenteredDriver.current;
+
+    if (shouldCenter) {
+      hasCenteredDriver.current = true;
+    }
+
+    const truckLabel = [
+      truckPlate || truckName,
+      tr('Your live GPS location', 'Live na GPS lokasyon mo'),
+    ].join(' • ');
+
+    const javascript = `
+      if (window.updateTruckLocation) {
+        window.updateTruckLocation(
+          ${latitude},
+          ${longitude},
+          ${bearing},
+          ${JSON.stringify(truckLabel)},
+          ${shouldCenter}
+        );
+      }
+      true;
+    `;
+
+    webViewRef.current?.injectJavaScript(javascript);
+  }, [
+    mapReady,
+    isDriver,
+    state.isRouteStarted,
+    driverLocation,
+    truckPlate,
+    truckName,
+    isTagalog,
+  ]);
+
+  // LIVE TRUCK LOCATION FOR RESIDENTS
 
   useEffect(() => {
     let cancelled = false;
     let interval = null;
 
     if (!isResident) {
+      liveTruckRef.current = null;
       setLiveTruck(null);
-      setTruckLocationStatus('Resident-only live tracking.');
+      setTruckLocationStatus(
+        tr(
+          'Resident-only live tracking.',
+          'Para lamang sa residente ang live tracking.'
+        )
+      );
       return;
     }
 
@@ -1123,18 +1612,14 @@ export function MapScreen({
         if (cancelled) return;
 
         const truckId = assignedTruck?.truck?.truck_id;
-
         let matchingTruck = null;
 
         if (truckId != null) {
           matchingTruck = (trucks || []).find(
-            item =>
-              Number(item.truck_id) === Number(truckId)
+            item => Number(item.truck_id) === Number(truckId)
           );
         }
 
-        // Fallback: match the route if the assigned truck ID
-        // is not available in the route data.
         if (!matchingTruck && routeName) {
           matchingTruck = (trucks || []).find(
             item =>
@@ -1144,51 +1629,222 @@ export function MapScreen({
         }
 
         if (matchingTruck) {
+          liveTruckRef.current = matchingTruck;
           setLiveTruck(matchingTruck);
-          setTruckLocationStatus('Truck location is live.');
-        } else {
-          setLiveTruck(null);
           setTruckLocationStatus(
-            'Waiting for the driver to share GPS.'
+            tr('Truck location is live.', 'Live ang lokasyon ng trak.')
+          );
+        } else if (liveTruckRef.current) {
+          // A temporary empty poll should not remove the resident's truck marker.
+          // Keep the last known position until a newer location is received.
+          console.log(
+            'LIVE TRUCK: No matching truck in this poll; keeping last known location.'
+          );
+          setTruckLocationStatus(
+            tr(
+              'Connection interrupted. Showing last known truck location.',
+              'Naputol ang koneksyon. Ipinapakita ang huling alam na lokasyon ng trak.'
+            )
+          );
+        } else {
+          setTruckLocationStatus(
+            tr(
+              'Waiting for the driver to share GPS.',
+              'Naghihintay na ibahagi ng drayber ang GPS.'
+            )
           );
         }
-
       } catch (error) {
         console.log('LIVE TRUCK FETCH ERROR:', error);
 
         if (!cancelled) {
           setTruckLocationStatus(
-            'Unable to retrieve truck GPS.'
+            tr(
+              'Unable to retrieve truck GPS.',
+              'Hindi makuha ang GPS ng trak.'
+            )
           );
         }
       }
     }
 
     loadLiveTruck();
-
     interval = setInterval(loadLiveTruck, 5000);
 
     return () => {
       cancelled = true;
-
-      if (interval) {
-        clearInterval(interval);
-      }
+      if (interval) clearInterval(interval);
     };
   }, [
     isResident,
     assignedTruck?.truck?.truck_id,
     routeName,
+    isTagalog,
   ]);
 
-  // --------------------------------------------------
-  // SEND LIVE TRUCK POSITION TO LEAFLET
-  // --------------------------------------------------
+  // CALCULATE ROAD ETA TO SAVED HOME ADDRESS
 
   useEffect(() => {
-    if (!mapReady || !isResident) {
+    let cancelled = false;
+    let interval = null;
+    let activeController = null;
+
+    if (!isResident || !homeDestination) {
+      setEtaInfo(null);
       return;
     }
+
+    async function calculateTruckEta() {
+      if (cancelled) return;
+
+      if (!liveTruck) {
+        setEtaInfo(null);
+        setEtaStatus(
+          tr(
+            'Waiting for live truck GPS...',
+            'Naghihintay ng live GPS ng trak...'
+          )
+        );
+        return;
+      }
+
+      const truckLatitude = Number(liveTruck.latitude);
+      const truckLongitude = Number(liveTruck.longitude);
+
+      if (
+        !Number.isFinite(truckLatitude) ||
+        !Number.isFinite(truckLongitude) ||
+        Math.abs(truckLatitude) > 90 ||
+        Math.abs(truckLongitude) > 180
+      ) {
+        setEtaInfo(null);
+        setEtaStatus(
+          tr(
+            'Truck GPS coordinates are invalid.',
+            'Hindi wasto ang GPS coordinates ng trak.'
+          )
+        );
+        return;
+      }
+
+      if (activeController) {
+        activeController.abort();
+      }
+
+      const controller = new AbortController();
+      activeController = controller;
+
+      setEtaStatus(
+        tr('Calculating road ETA...', 'Kinakalkula ang oras ng biyahe...')
+      );
+
+      try {
+        const origin = `${truckLongitude},${truckLatitude}`;
+        const destination =
+          `${homeDestination.longitude},${homeDestination.latitude}`;
+
+        const url =
+          `https://router.project-osrm.org/route/v1/driving/` +
+          `${origin};${destination}?overview=false&steps=false`;
+
+        const response = await fetch(url, {
+          signal: controller.signal,
+        });
+
+        const result = await response.json();
+
+        if (cancelled || controller.signal.aborted) return;
+
+        if (
+          !response.ok ||
+          result.code !== 'Ok' ||
+          !result.routes?.length
+        ) {
+          throw new Error(
+            result.message || 'No driving route was returned.'
+          );
+        }
+
+        const bestRoute = result.routes[0];
+
+        if (
+          !Number.isFinite(bestRoute.duration) ||
+          !Number.isFinite(bestRoute.distance)
+        ) {
+          throw new Error('The routing service returned invalid values.');
+        }
+
+        setEtaInfo({
+          duration: bestRoute.duration,
+          distance: bestRoute.distance,
+          calculatedAt: Date.now(),
+        });
+
+        setEtaStatus(
+          tr(
+            'Estimated road travel time to your home',
+            'Tinatayang oras ng biyahe papunta sa iyong bahay'
+          )
+        );
+
+        console.log('GTTMS TRUCK ETA:', {
+          durationSeconds: bestRoute.duration,
+          distanceMeters: bestRoute.distance,
+          truckCoordinates: {
+            latitude: truckLatitude,
+            longitude: truckLongitude,
+          },
+          destination: homeDestination,
+        });
+      } catch (error) {
+        if (
+          cancelled ||
+          controller.signal.aborted ||
+          error.name === 'AbortError'
+        ) {
+          return;
+        }
+
+        console.log('TRUCK ETA ERROR:', error);
+
+        setEtaInfo(null);
+        setEtaStatus(
+          tr(
+            'Unable to calculate ETA right now.',
+            'Hindi makalkula ang ETA sa ngayon.'
+          )
+        );
+      }
+    }
+
+    calculateTruckEta();
+
+    interval = setInterval(
+      calculateTruckEta,
+      ETA_REFRESH_INTERVAL
+    );
+
+    return () => {
+      cancelled = true;
+
+      if (interval) clearInterval(interval);
+
+      if (activeController) {
+        activeController.abort();
+      }
+    };
+  }, [
+    isResident,
+    homeDestination,
+    liveTruck?.latitude,
+    liveTruck?.longitude,
+    isTagalog,
+  ]);
+
+  // SEND RESIDENT'S LIVE TRUCK POSITION TO MAP
+
+  useEffect(() => {
+    if (!mapReady || !isResident) return;
 
     if (!liveTruck) {
       webViewRef.current?.injectJavaScript(`
@@ -1197,28 +1853,22 @@ export function MapScreen({
         }
         true;
       `);
-
       return;
     }
 
     const latitude = Number(liveTruck.latitude);
     const longitude = Number(liveTruck.longitude);
 
-    const bearing =
-      liveTruck.bearing == null
-        ? 0
-        : Number(liveTruck.bearing);
+    const bearing = liveTruck.bearing == null
+      ? 0
+      : Number(liveTruck.bearing);
 
     const truckLabel = [
-      liveTruck.plate_number ||
-        `Truck ${liveTruck.truck_id || ''}`,
-      'Live location'
+      liveTruck.plate_number || `Truck ${liveTruck.truck_id || ''}`,
+      tr('Live location', 'Live na lokasyon')
     ].join(' • ');
 
-    if (
-      !Number.isFinite(latitude) ||
-      !Number.isFinite(longitude)
-    ) {
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
       return;
     }
 
@@ -1235,16 +1885,32 @@ export function MapScreen({
     `;
 
     webViewRef.current?.injectJavaScript(javascript);
+  }, [mapReady, isResident, liveTruck, isTagalog]);
 
-  }, [
-    mapReady,
-    isResident,
-    liveTruck,
-  ]);
+  // ROUTE VISIBILITY
+  // Drivers always see the route. Residents control it using SHOW/HIDE ROUTE.
 
-  // --------------------------------------------------
+  useEffect(() => {
+    if (!mapReady) return;
+
+    const shouldShowRoute =
+      isDriver || (isResident && showResidentRoute);
+
+    const javascript = `
+      if (window.toggleResidentRoute) {
+        window.toggleResidentRoute(${shouldShowRoute});
+      }
+      true;
+    `;
+
+    webViewRef.current?.injectJavaScript(javascript);
+  }, [mapReady, isDriver, isResident, showResidentRoute]);
+
+  const handleToggleResidentRoute = () => {
+    setShowResidentRoute(value => !value);
+  };
+
   // THEME
-  // --------------------------------------------------
 
   const darkMode = state.darkModeEnabled;
 
@@ -1260,34 +1926,34 @@ export function MapScreen({
     ? COLORS.darkTextSecondary
     : COLORS.slateLabel;
 
-  // --------------------------------------------------
-  // ROUTE AND TRUCK DISPLAY DATA
-  // --------------------------------------------------
+  // ROUTE DISPLAY DATA
 
-  const validPickupSpots = pickupSpots.filter(
-    spot =>
-      Number.isFinite(Number(spot.latitude)) &&
-      Number.isFinite(Number(spot.longitude))
+  // Keep the pickup array stable between unrelated screen renders.
+  // Recreating the WebView HTML/source on every GPS or telemetry update
+  // can make WebView reload and erase the Leaflet truck marker.
+  const validPickupSpots = useMemo(
+    () => pickupSpots.filter(
+      spot =>
+        Number.isFinite(Number(spot.latitude)) &&
+        Number.isFinite(Number(spot.longitude))
+    ),
+    [pickupSpots]
   );
 
   const activeSchedule =
-    schedules.find(
-      schedule => schedule.status === 'scheduled'
-    ) ||
+    schedules.find(schedule => schedule.status === 'scheduled') ||
     schedules[0] ||
     null;
 
   const scheduleDate = activeSchedule
-    ? formatDate(activeSchedule.collection_date)
-    : 'No scheduled collection';
+    ? formatDate(activeSchedule.collection_date, language)
+    : tr('No scheduled collection', 'Walang nakaiskedyul na koleksyon');
 
   const scheduleTime = activeSchedule
     ? `${formatTime(activeSchedule.start_time)} - ${formatTime(activeSchedule.end_time)}`
-    : 'No collection time';
+    : tr('No collection time', 'Walang oras ng koleksyon');
 
-  // --------------------------------------------------
   // DRIVER STOP PROGRESS
-  // --------------------------------------------------
 
   const totalStops = validPickupSpots.length;
 
@@ -1313,68 +1979,71 @@ export function MapScreen({
       ? validPickupSpots[safeIdx + 1]
       : null;
 
-  const completedStops = Math.min(
-    currentIndex,
-    totalStops
-  );
+  const completedStops = Math.min(currentIndex, totalStops);
 
   const routePercent = totalStops > 0
-    ? Math.round(
-        (completedStops / totalStops) * 100
-      )
+    ? Math.round((completedStops / totalStops) * 100)
     : 0;
 
-  // --------------------------------------------------
-  // MAP HTML
-  // --------------------------------------------------
+  const mapHtml = useMemo(
+    () => buildMapHtml(validPickupSpots, language),
+    [validPickupSpots, language]
+  );
+  const mapSource = useMemo(() => ({ html: mapHtml }), [mapHtml]);
 
-  const mapHtml = buildMapHtml(validPickupSpots);
-
-  // --------------------------------------------------
   // REPORT ISSUE
-  // --------------------------------------------------
 
   const handleSendIssue = async () => {
     const clean =
       issueText.trim() ||
-      'West Bank Rd. traffic / road delay';
+      tr(
+        'West Bank Rd. traffic / road delay',
+        'Trapiko o pagkaantala sa West Bank Road'
+      );
 
     try {
       const result = await gttmsApi.submitIssueReport({
-        stopCode: activeStop
-          ? getStopCode(safeIdx)
-          : 'Route',
+        stopCode: activeStop ? getStopCode(safeIdx) : 'Route',
         description: clean,
       });
 
       if (!result.connected) {
         setIssueNote(
-          'Unable to send issue report. REST API unavailable.'
+          tr(
+            'Unable to send issue report. REST API unavailable.',
+            'Hindi maipadala ang ulat. Hindi available ang REST API.'
+          )
         );
         return;
       }
 
-      setIssueNote(`Issue logged: ${clean}`);
+      setIssueNote(
+        tr(`Issue logged: ${clean}`, `Naitala ang problema: ${clean}`)
+      );
+
       setIssueText('');
       setShowIssueModal(false);
-
     } catch (error) {
       console.log('ISSUE REPORT ERROR:', error);
 
       setIssueNote(
-        'Unable to send issue report. Please try again.'
+        tr(
+          'Unable to send issue report. Please try again.',
+          'Hindi maipadala ang ulat. Pakisubukang muli.'
+        )
       );
     }
   };
 
-  // --------------------------------------------------
   // RECENTER RESIDENT MAP
-  // --------------------------------------------------
 
   const handleRecenterResident = () => {
     if (!residentLocation) {
       setResidentLocationStatus(
-        'Waiting for your GPS location...'
+        tr(
+          'Waiting for your GPS location...',
+          'Naghihintay sa lokasyon ng iyong GPS...'
+        )
       );
       return;
     }
@@ -1382,15 +2051,13 @@ export function MapScreen({
     setRecenterToken(value => value + 1);
   };
 
-  // --------------------------------------------------
   // SCREEN
-  // --------------------------------------------------
 
   return (
     <View style={styles.root}>
       <WebView
         ref={webViewRef}
-        source={{ html: mapHtml }}
+        source={mapSource}
         style={styles.map}
         originWhitelist={['*']}
         javaScriptEnabled
@@ -1398,41 +2065,26 @@ export function MapScreen({
         scrollEnabled={false}
         setSupportMultipleWindows={false}
         mixedContentMode="compatibility"
-        onLoadStart={() => {
-          setMapReady(false);
-        }}
+        onLoadStart={() => setMapReady(false)}
         onLoadEnd={() => {
-          console.log(
-            'GTTMS WEBVIEW FINISHED LOADING'
-          );
+          console.log('GTTMS WEBVIEW FINISHED LOADING');
         }}
         onMessage={event => {
           const message = event.nativeEvent.data;
-
-          console.log(
-            'GTTMS MAP MESSAGE:',
-            message
-          );
+          console.log('GTTMS MAP MESSAGE:', message);
 
           if (message === 'MAP_READY') {
             setMapReady(true);
           }
         }}
         onError={event => {
-          console.log(
-            'MAP WEBVIEW ERROR:',
-            event.nativeEvent
-          );
+          console.log('MAP WEBVIEW ERROR:', event.nativeEvent);
         }}
         onHttpError={event => {
-          console.log(
-            'MAP HTTP ERROR:',
-            event.nativeEvent
-          );
+          console.log('MAP HTTP ERROR:', event.nativeEvent);
         }}
       />
 
-      {/* RESIDENT LOCATION BUTTON */}
       {isResident && (
         <TouchableOpacity
           style={styles.myLocationButton}
@@ -1441,10 +2093,7 @@ export function MapScreen({
         >
           <View style={styles.myLocationDot} />
 
-          <Text
-            style={styles.myLocationText}
-            numberOfLines={1}
-          >
+          <Text style={styles.myLocationText} numberOfLines={1}>
             {residentLocation
               ? residentAddress
               : residentLocationStatus}
@@ -1452,13 +2101,12 @@ export function MapScreen({
         </TouchableOpacity>
       )}
 
-      {/* DRIVER GPS STATUS */}
       {isDriver && state.isRouteStarted ? (
         <View style={styles.gpsPill}>
           <View style={styles.greenDot} />
 
           <Text style={styles.gpsPillText}>
-            GPS Broadcast Active (5s)
+            {tr('GPS Broadcast Active (5s)', 'Aktibo ang GPS Broadcast (5s)')}
             {state.telemetryQueueNote
               ? ` • ${state.telemetryQueueNote}`
               : ''}
@@ -1466,7 +2114,6 @@ export function MapScreen({
         </View>
       ) : null}
 
-      {/* BOTTOM SHEET */}
       <View style={styles.bottomSheetHost}>
         {!state.isMapSheetExpanded ? (
           <TouchableOpacity
@@ -1494,7 +2141,6 @@ export function MapScreen({
               <View style={styles.grabHandle} />
             </TouchableOpacity>
 
-            {/* LOADING */}
             {loadingRoute ? (
               <View style={styles.loadingBox}>
                 <ActivityIndicator
@@ -1502,86 +2148,62 @@ export function MapScreen({
                   color={COLORS.brandBlue}
                 />
 
-                <Text
-                  style={[
-                    styles.loadingText,
-                    { color: textPrimary },
-                  ]}
-                >
-                  Loading route from database...
+                <Text style={[styles.loadingText, { color: textPrimary }]}>
+                  {tr(
+                    'Loading route from database...',
+                    'Nilo-load ang ruta mula sa database...'
+                  )}
                 </Text>
               </View>
             ) : routeError ? (
               <View style={styles.loadingBox}>
                 <Text style={styles.errorText}>
-                  Unable to load route data.
+                  {tr('Unable to load route data.', 'Hindi ma-load ang datos ng ruta.')}
                 </Text>
 
-                <Text
-                  style={[
-                    styles.footerNote,
-                    { color: slateLabel },
-                  ]}
-                >
+                <Text style={[styles.footerNote, { color: slateLabel }]}>
                   {routeError}
                 </Text>
               </View>
             ) : totalStops === 0 ? (
               <View style={styles.loadingBox}>
                 <Text style={styles.errorText}>
-                  No pickup spots found.
+                  {tr('No pickup spots found.', 'Walang nakitang mga lugar ng koleksyon.')}
                 </Text>
 
-                <Text
-                  style={[
-                    styles.footerNote,
-                    { color: slateLabel },
-                  ]}
-                >
-                  Add pickup spots to this route in Supabase.
+                <Text style={[styles.footerNote, { color: slateLabel }]}>
+                  {tr(
+                    'Add pickup spots to this route in Supabase.',
+                    'Magdagdag ng mga lugar ng koleksyon sa rutang ito sa Supabase.'
+                  )}
                 </Text>
               </View>
             ) : isDriver ? (
 
-              // DRIVER PANEL
-
               !state.isRouteStarted ? (
                 <View>
-                  <Text style={styles.blueHeading}>
-                    {routeName}
-                  </Text>
+                  <Text style={styles.blueHeading}>{routeName}</Text>
 
-                  <Text
-                    style={[
-                      styles.driverAddress,
-                      { color: textPrimary },
-                    ]}
-                  >
+                  <Text style={[styles.driverAddress, { color: textPrimary }]}>
                     West Bank Road, San Andres, Cainta, Rizal
                   </Text>
 
-                  <Text
-                    style={[
-                      styles.metaLabel,
-                      { color: slateLabel },
-                    ]}
-                  >
-                    {totalStops} pickup spots loaded from database
+                  <Text style={[styles.metaLabel, { color: slateLabel }]}>
+                    {totalStops}{' '}
+                    {tr(
+                      'pickup spots loaded from database',
+                      'mga lugar ng koleksyon ang na-load mula sa database'
+                    )}
                   </Text>
 
-                  <Text
-                    style={[
-                      styles.metaLabel,
-                      { color: slateLabel },
-                    ]}
-                  >
-                    Assigned: {truckName} ({truckPlate})
+                  <Text style={[styles.metaLabel, { color: slateLabel }]}>
+                    {tr('Assigned:', 'Nakatalaga:')} {truckName} ({truckPlate})
                   </Text>
 
                   <View style={styles.spacer14} />
 
                   <GttmsPrimaryButton
-                    text="Start Route"
+                    text={tr('Start Route', 'Simulan ang Ruta')}
                     onPress={onStartRoute}
                     trailingPlay
                   />
@@ -1589,95 +2211,67 @@ export function MapScreen({
               ) : routeCompleted ? (
                 <View>
                   <Text style={styles.blueHeading}>
-                    Route Completed!
+                    {tr('Route Completed!', 'Tapos na ang Ruta!')}
                   </Text>
 
-                  <Text
-                    style={[
-                      styles.stopHeadline,
-                      { color: textPrimary },
-                    ]}
-                  >
-                    All {totalStops} pickup spots have been collected.
+                  <Text style={[styles.stopHeadline, { color: textPrimary }]}>
+                    {tr(
+                      `All ${totalStops} pickup spots have been collected.`,
+                      `Nakolekta na ang basura sa lahat ng ${totalStops} lugar ng koleksyon.`
+                    )}
                   </Text>
 
                   <View style={styles.progressHeader}>
                     <Text style={styles.progressLabel}>
-                      {completedStops} of {totalStops} stops collected
+                      {completedStops} / {totalStops}{' '}
+                      {tr('stops collected', 'hintuan ang nakolekta')}
                     </Text>
 
-                    <Text style={styles.progressLabel}>
-                      100%
-                    </Text>
+                    <Text style={styles.progressLabel}>100%</Text>
                   </View>
 
                   <View style={styles.linearTrack}>
-                    <View
-                      style={[
-                        styles.linearFill,
-                        { width: '100%' },
-                      ]}
-                    />
+                    <View style={[styles.linearFill, { width: '100%' }]} />
                   </View>
 
-                  <Text
-                    style={[
-                      styles.footerNote,
-                      { color: slateLabel },
-                    ]}
-                  >
-                    Route pickup points completed.
+                  <Text style={[styles.footerNote, { color: slateLabel }]}>
+                    {tr(
+                      'Route pickup points completed.',
+                      'Tapos na ang lahat ng lugar ng koleksyon sa ruta.'
+                    )}
                   </Text>
                 </View>
               ) : (
                 <View>
-                  <Text
-                    style={[
-                      styles.metaLabel,
-                      { color: slateLabel },
-                    ]}
-                  >
-                    Current Pick-Up Spot -{' '}
-                    <Text
-                      style={{
-                        color: COLORS.spotOrangeVivid,
-                        fontWeight: '800',
-                      }}
-                    >
+                  <Text style={[styles.metaLabel, { color: slateLabel }]}>
+                    {tr('Current Pick-Up Spot - ', 'Kasalukuyang Lugar ng Koleksyon - ')}
+                    <Text style={{ color: COLORS.spotOrangeVivid, fontWeight: '800' }}>
                       {getStopCode(safeIdx)}
                     </Text>
                   </Text>
 
-                  <Text
-                    style={[
-                      styles.stopHeadline,
-                      { color: textPrimary },
-                    ]}
-                  >
+                  <Text style={[styles.stopHeadline, { color: textPrimary }]}>
                     {activeStop?.spot_name}
                   </Text>
 
                   <View style={styles.divider} />
 
-                  <Text
-                    style={[
-                      styles.nextStopText,
-                      { color: textPrimary },
-                    ]}
-                  >
+                  <Text style={[styles.nextStopText, { color: textPrimary }]}>
                     {nextStop
-                      ? `Next: Spot ${getStopCode(safeIdx + 1)} | ${nextStop.spot_name}`
-                      : 'Next: Final pickup spot completed'}
+                      ? `${tr('Next:', 'Susunod:')} ${tr('Spot', 'Lugar')} ${getStopCode(safeIdx + 1)} | ${nextStop.spot_name}`
+                      : tr(
+                          'Next: Final pickup spot completed',
+                          'Susunod: Nakumpleto na ang huling lugar ng koleksyon'
+                        )}
                   </Text>
 
                   <View style={styles.progressHeader}>
                     <Text style={styles.progressLabel}>
-                      {completedStops} of {totalStops} stops collected
+                      {completedStops} / {totalStops}{' '}
+                      {tr('stops collected', 'hintuan ang nakolekta')}
                     </Text>
 
-                    <Text style={styles.progressLabel}>
-                      {routePercent}%
-                    </Text>
+                    <Text style={styles.progressLabel}>{routePercent}%</Text>
                   </View>
 
                   <View style={styles.linearTrack}>
@@ -1691,25 +2285,20 @@ export function MapScreen({
 
                   <View style={styles.driverBtnRow}>
                     <GttmsPrimaryButton
-                      text="Mark As Collected"
+                      text={tr('Mark As Collected', 'Markahang Nakolekta')}
                       onPress={onMarkCollected}
                       style={styles.flex12}
                     />
 
                     <GttmsOutlinedActionButton
-                      text="Report Issue"
+                      text={tr('Report Issue', 'Mag-ulat ng Problema')}
                       onPress={() => setShowIssueModal(true)}
                       darkMode={darkMode}
                       style={styles.flex10}
                     />
                   </View>
 
-                  <Text
-                    style={[
-                      styles.footerNote,
-                      { color: slateLabel },
-                    ]}
-                  >
+                  <Text style={[styles.footerNote, { color: slateLabel }]}>
                     {issueNote}
                   </Text>
                 </View>
@@ -1717,113 +2306,141 @@ export function MapScreen({
 
             ) : (
 
-              // RESIDENT PANEL
-
               <View>
                 <View style={styles.residentHeader}>
                   <View style={styles.residentTruckIcon}>
-                    <Text style={styles.residentTruckIconText}>
-                      🚛
-                    </Text>
+                    <Text style={styles.residentTruckIconText}>🚛</Text>
                   </View>
 
                   <View style={styles.residentTruckInfo}>
-                    <Text
-                      style={[
-                        styles.residentTruckName,
-                        { color: textPrimary },
-                      ]}
-                    >
+                    <Text style={[styles.residentTruckName, { color: textPrimary }]}>
                       {truckName}
                     </Text>
 
-                    <Text
-                      style={[
-                        styles.residentPlate,
-                        { color: slateLabel },
-                      ]}
-                    >
+                    <Text style={[styles.residentPlate, { color: slateLabel }]}>
                       {truckPlate}
                     </Text>
                   </View>
 
-                  <View style={styles.routeBadge}>
-                    <Text style={styles.routeBadgeText}>
-                      {routeName}
+                  <TouchableOpacity
+                    style={[
+                      styles.routeBadge,
+                      showResidentRoute && styles.routeBadgeActive,
+                    ]}
+                    onPress={handleToggleResidentRoute}
+                    activeOpacity={0.8}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      showResidentRoute
+                        ? tr('Hide route', 'Itago ang ruta')
+                        : tr('Show route', 'Ipakita ang ruta')
+                    }
+                  >
+                    <Text style={styles.routeBadgeText}>{routeName}</Text>
+
+                    <Text style={styles.routeBadgeHint}>
+                      {showResidentRoute
+                        ? tr('HIDE ROUTE', 'ITAGO ANG RUTA')
+                        : tr('SHOW ROUTE', 'IPAKITA ANG RUTA')}
                     </Text>
-                  </View>
+                  </TouchableOpacity>
                 </View>
 
                 <View style={styles.divider} />
 
-                <Text
-                  style={[
-                    styles.residentSectionLabel,
-                    { color: slateLabel },
-                  ]}
-                >
-                  LIVE TRUCK STATUS
+                <Text style={[styles.residentSectionLabel, { color: slateLabel }]}>
+                  {tr('LIVE TRUCK STATUS', 'LIVE NA STATUS NG TRAK')}
                 </Text>
 
                 <Text
                   style={[
                     styles.residentScheduleTime,
-                    {
-                      color: liveTruck
-                        ? COLORS.onlineGreen
-                        : slateLabel,
-                    },
+                    { color: liveTruck ? COLORS.onlineGreen : slateLabel },
                   ]}
                 >
                   {truckLocationStatus}
                 </Text>
 
+                <View style={styles.etaContainer}>
+                  <View style={styles.etaTopRow}>
+                    <Text style={[styles.etaLabel, { color: slateLabel }]}>
+                      {tr('ESTIMATED ARRIVAL AT YOUR HOME', 'TANTIYANG PAGDATING SA IYONG BAHAY')}
+                    </Text>
+
+                    <View style={styles.etaLiveBadge}>
+                      <View
+                        style={[
+                          styles.etaLiveDot,
+                          {
+                            backgroundColor: etaInfo
+                              ? COLORS.onlineGreen
+                              : COLORS.lightPlaceholder,
+                          },
+                        ]}
+                      />
+                      <Text style={styles.etaLiveText}>
+                        {etaInfo
+                          ? tr('ESTIMATE', 'TANTIYA')
+                          : tr('PENDING', 'NAGHIHINTAY')}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {etaInfo ? (
+                    <>
+                      <Text style={styles.etaBig}>
+                        {formatEta(etaInfo.duration, language)}
+                      </Text>
+
+                      <View style={styles.etaDistanceRow}>
+                        <Text style={[styles.etaDistanceText, { color: slateLabel }]}>
+                          {tr('Road distance:', 'Layo sa kalsada:')} {formatDistance(etaInfo.distance)}
+                        </Text>
+                      </View>
+
+                      {homeDestination?.address ? (
+                        <Text
+                          style={[styles.etaDestination, { color: slateLabel }]}
+                          numberOfLines={2}
+                        >
+                          {tr('To:', 'Papunta sa:')} {homeDestination.address}
+                        </Text>
+                      ) : null}
+                    </>
+                  ) : (
+                    <Text style={[styles.etaStatusText, { color: slateLabel }]}>
+                      {etaStatus}
+                    </Text>
+                  )}
+
+                  {etaInfo ? (
+                    <Text style={[styles.etaUpdatedText, { color: slateLabel }]}>
+                      {tr('Updates approximately every 30 seconds', 'Ina-update humigit-kumulang bawat 30 segundo')}
+                    </Text>
+                  ) : null}
+                </View>
+
                 <View style={styles.divider} />
 
-                <Text
-                  style={[
-                    styles.residentSectionLabel,
-                    { color: slateLabel },
-                  ]}
-                >
-                  NEXT COLLECTION
+                <Text style={[styles.residentSectionLabel, { color: slateLabel }]}>
+                  {tr('NEXT COLLECTION', 'SUSUNOD NA KOLEKSYON')}
                 </Text>
 
-                <Text
-                  style={[
-                    styles.residentScheduleDate,
-                    { color: textPrimary },
-                  ]}
-                >
+                <Text style={[styles.residentScheduleDate, { color: textPrimary }]}>
                   {scheduleDate}
                 </Text>
 
-                <Text
-                  style={[
-                    styles.residentScheduleTime,
-                    { color: COLORS.brandBlue },
-                  ]}
-                >
+                <Text style={[styles.residentScheduleTime, { color: COLORS.brandBlue }]}>
                   {scheduleTime}
                 </Text>
 
                 <View style={styles.residentWasteRow}>
-                  <Text
-                    style={[
-                      styles.residentWasteLabel,
-                      { color: slateLabel },
-                    ]}
-                  >
-                    WASTE TYPE
+                  <Text style={[styles.residentWasteLabel, { color: slateLabel }]}>
+                    {tr('WASTE TYPE', 'URI NG BASURA')}
                   </Text>
 
-                  <Text
-                    style={[
-                      styles.residentWasteType,
-                      { color: textPrimary },
-                    ]}
-                  >
-                    {activeSchedule?.waste_type || 'Not specified'}
+                  <Text style={[styles.residentWasteType, { color: textPrimary }]}>
+                    {activeSchedule?.waste_type || tr('Not specified', 'Hindi tinukoy')}
                   </Text>
                 </View>
               </View>
@@ -1832,7 +2449,6 @@ export function MapScreen({
         )}
       </View>
 
-      {/* REPORT ISSUE MODAL */}
       <Modal
         visible={showIssueModal}
         transparent
@@ -1840,34 +2456,26 @@ export function MapScreen({
         onRequestClose={() => setShowIssueModal(false)}
       >
         <View style={styles.modalBackdrop}>
-          <View
-            style={[
-              styles.modalCard,
-              { backgroundColor: cardBg },
-            ]}
-          >
+          <View style={[styles.modalCard, { backgroundColor: cardBg }]}>
             <Text style={styles.modalTitle}>
-              Report Route Issue
+              {tr('Report Route Issue', 'Mag-ulat ng Problema sa Ruta')}
             </Text>
 
-            <Text
-              style={[
-                styles.modalDesc,
-                { color: slateLabel },
-              ]}
-            >
-              Log traffic delays, blocked alleys, or truck issues
-              on West Bank Road via REST API:
+            <Text style={[styles.modalDesc, { color: slateLabel }]}>
+              {tr(
+                'Log traffic delays, blocked alleys, or truck issues on West Bank Road:',
+                'Iulat ang matinding trapiko, baradong daanan, o problema sa trak sa West Bank Road:'
+              )}
             </Text>
 
             <TextInput
-              style={[
-                styles.modalInput,
-                { color: textPrimary },
-              ]}
+              style={[styles.modalInput, { color: textPrimary }]}
               value={issueText}
               onChangeText={setIssueText}
-              placeholder="e.g., Heavy traffic near Floodway bridge"
+              placeholder={tr(
+                'e.g., Heavy traffic near Floodway bridge',
+                'hal., Matinding trapiko malapit sa Floodway bridge'
+              )}
               placeholderTextColor={COLORS.lightPlaceholder}
             />
 
@@ -1876,13 +2484,8 @@ export function MapScreen({
                 onPress={() => setShowIssueModal(false)}
                 style={styles.modalSecBtn}
               >
-                <Text
-                  style={[
-                    styles.modalSecText,
-                    { color: slateLabel },
-                  ]}
-                >
-                  Cancel
+                <Text style={[styles.modalSecText, { color: slateLabel }]}>
+                  {tr('Cancel', 'Kanselahin')}
                 </Text>
               </TouchableOpacity>
 
@@ -1891,7 +2494,7 @@ export function MapScreen({
                 style={styles.modalPriBtn}
               >
                 <Text style={styles.modalPriText}>
-                  Send Report
+                  {tr('Send Report', 'Ipadala ang Ulat')}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -1901,10 +2504,6 @@ export function MapScreen({
     </View>
   );
 }
-
-// --------------------------------------------------
-// STYLES
-// --------------------------------------------------
 
 const styles = StyleSheet.create({
   root: {
@@ -1917,7 +2516,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#E5E7EB',
   },
 
-  // RESIDENT LOCATION BUTTON
   myLocationButton: {
     position: 'absolute',
     top: 42,
@@ -1950,7 +2548,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
 
-  // DRIVER GPS STATUS
   gpsPill: {
     position: 'absolute',
     top: 42,
@@ -1979,7 +2576,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
 
-  // BOTTOM SHEET
   bottomSheetHost: {
     position: 'absolute',
     bottom: 16,
@@ -2030,7 +2626,6 @@ const styles = StyleSheet.create({
     borderColor: COLORS.borderGrey,
   },
 
-  // DRIVER
   blueHeading: {
     marginTop: 8,
     fontSize: 30,
@@ -2047,7 +2642,78 @@ const styles = StyleSheet.create({
   etaBig: {
     marginTop: 4,
     fontSize: 24,
+    fontWeight: '900',
+    color: COLORS.brandBlue,
+  },
+
+  etaContainer: {
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: 'rgba(35, 115, 220, 0.07)',
+    borderWidth: 1,
+    borderColor: 'rgba(35, 115, 220, 0.18)',
+  },
+
+  etaTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+
+  etaLabel: {
+    flex: 1,
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 0.5,
+  },
+
+  etaLiveBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+
+  etaLiveDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+  },
+
+  etaLiveText: {
+    fontSize: 9,
+    fontWeight: '900',
+    color: COLORS.brandBlue,
+  },
+
+  etaDistanceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 3,
+  },
+
+  etaDistanceText: {
+    fontSize: 12,
     fontWeight: '800',
+  },
+
+  etaDestination: {
+    fontSize: 11,
+    fontWeight: '700',
+    marginTop: 6,
+  },
+
+  etaStatusText: {
+    fontSize: 13,
+    fontWeight: '700',
+    marginTop: 8,
+  },
+
+  etaUpdatedText: {
+    fontSize: 10,
+    fontWeight: '600',
+    marginTop: 6,
   },
 
   scheduleDate: {
@@ -2147,7 +2813,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 
-  // RESIDENT PANEL
   residentHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2188,12 +2853,27 @@ const styles = StyleSheet.create({
     paddingHorizontal: 11,
     paddingVertical: 7,
     borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: 90,
+  },
+
+  routeBadgeActive: {
+    backgroundColor: '#1456A0',
   },
 
   routeBadgeText: {
     color: '#FFFFFF',
     fontSize: 11,
     fontWeight: '900',
+  },
+
+  routeBadgeHint: {
+    color: '#FFFFFF',
+    fontSize: 8,
+    fontWeight: '800',
+    marginTop: 3,
+    letterSpacing: 0.5,
   },
 
   residentSectionLabel: {
@@ -2232,7 +2912,6 @@ const styles = StyleSheet.create({
     fontWeight: '900',
   },
 
-  // LOADING AND ERRORS
   loadingBox: {
     alignItems: 'center',
     paddingVertical: 20,
@@ -2251,7 +2930,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 
-  // ISSUE MODAL
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.55)',

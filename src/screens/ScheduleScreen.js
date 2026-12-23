@@ -17,6 +17,7 @@ import { gttmsApi } from '../services/apiClient';
 
 const ROUTE_ID = 2;
 
+// Keep the original issue values for the backend.
 const ISSUE_OPTIONS = [
   'The truck arrived late contrary to the established schedule.',
   'The garbage truck did not arrive.',
@@ -26,6 +27,20 @@ const ISSUE_OPTIONS = [
   'Other',
 ];
 
+const ISSUE_TRANSLATIONS = {
+  'The truck arrived late contrary to the established schedule.':
+    'Huling dumating ang trak kumpara sa nakatakdang oras.',
+  'The garbage truck did not arrive.':
+    'Hindi dumating ang trak ng basura.',
+  'The garbage truck skipped our collection area.':
+    'Nilampasan ng trak ng basura ang aming lugar.',
+  'The garbage was not collected properly.':
+    'Hindi maayos na nakolekta ang basura.',
+  'The garbage truck collected the wrong waste type.':
+    'Maling uri ng basura ang kinuha ng trak.',
+  Other: 'Iba pa',
+};
+
 const getLocalDateString = (date) => {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -34,17 +49,26 @@ const getLocalDateString = (date) => {
   return `${year}-${month}-${day}`;
 };
 
-const formatDate = (dateString) => {
-  if (!dateString) return 'Date unavailable';
+const formatDate = (dateString, language = 'English') => {
+  if (!dateString) {
+    return language === 'Tagalog'
+      ? 'Hindi available ang petsa'
+      : 'Date unavailable';
+  }
 
   const date = new Date(`${dateString}T12:00:00`);
 
-  return date.toLocaleDateString('en-PH', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  if (Number.isNaN(date.getTime())) return dateString;
+
+  return date.toLocaleDateString(
+    language === 'Tagalog' ? 'fil-PH' : 'en-PH',
+    {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    }
+  );
 };
 
 const formatTime = (time) => {
@@ -75,8 +99,19 @@ const sortSchedules = (a, b) => {
 export function ScheduleScreen({
   role,
   darkMode,
+  language = 'English',
   onViewRouteClick,
 }) {
+  const isTagalog = language === 'Tagalog';
+
+  const tr = (english, tagalog) =>
+    isTagalog ? tagalog : english;
+
+  const getIssueLabel = (issue) => {
+    if (!isTagalog) return issue;
+    return ISSUE_TRANSLATIONS[issue] || issue;
+  };
+
   const isDriver = role === USER_ROLES.DRIVER;
   const isResident = role === USER_ROLES.RESIDENT;
 
@@ -107,12 +142,15 @@ export function ScheduleScreen({
   const today = new Date();
   const todayString = getLocalDateString(today);
 
-  const currentDateDisplay = today.toLocaleDateString('en-PH', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  const currentDateDisplay = today.toLocaleDateString(
+    isTagalog ? 'fil-PH' : 'en-PH',
+    {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    }
+  );
 
   // Today's collection.
   const todaySchedules = schedules
@@ -146,7 +184,9 @@ export function ScheduleScreen({
       const result = await gttmsApi.getRouteData(ROUTE_ID);
 
       if (!result.connected) {
-        throw new Error(result.error || 'Unable to load schedule.');
+        throw new Error(
+          result.error || 'Unable to load schedule.'
+        );
       }
 
       const loadedSchedules = result.data.schedules || [];
@@ -169,7 +209,9 @@ export function ScheduleScreen({
       );
     } catch (error) {
       console.error('Schedule loading error:', error);
-      setLoadError(error.message || 'Unable to load schedule.');
+      setLoadError(
+        error.message || 'Unable to load schedule.'
+      );
     } finally {
       setLoading(false);
     }
@@ -192,16 +234,22 @@ export function ScheduleScreen({
   const handleSubmitReport = async () => {
     if (!selectedIssue) {
       Alert.alert(
-        'Select an issue',
-        'Please choose the issue you want to report.'
+        tr('Select an issue', 'Pumili ng problema'),
+        tr(
+          'Please choose the issue you want to report.',
+          'Piliin ang problemang nais mong iulat.'
+        )
       );
       return;
     }
 
     if (selectedIssue === 'Other' && !comment.trim()) {
       Alert.alert(
-        'Add a comment',
-        'Please describe the issue before submitting.'
+        tr('Add a comment', 'Magdagdag ng komento'),
+        tr(
+          'Please describe the issue before submitting.',
+          'Pakilarawan muna ang problema bago ipadala.'
+        )
       );
       return;
     }
@@ -216,8 +264,11 @@ export function ScheduleScreen({
       });
 
       Alert.alert(
-        'Report submitted',
-        'Your complaint has been successfully sent.'
+        tr('Report submitted', 'Naipadala ang ulat'),
+        tr(
+          'Your complaint has been successfully sent.',
+          'Matagumpay na naipadala ang iyong reklamo.'
+        )
       );
 
       setSelectedIssue('');
@@ -227,8 +278,11 @@ export function ScheduleScreen({
       console.error('Complaint submission error:', error);
 
       Alert.alert(
-        'Submission failed',
-        error.message || 'Unable to submit your report. Please try again.'
+        tr('Submission failed', 'Hindi naipadala'),
+        error.message || tr(
+          'Unable to submit your report. Please try again.',
+          'Hindi maipadala ang iyong ulat. Pakisubukang muli.'
+        )
       );
     } finally {
       setSubmitting(false);
@@ -240,7 +294,8 @@ export function ScheduleScreen({
       return `TRUCK ${schedule.truck_id}`;
     }
 
-    return truck?.plate_number || 'NOT ASSIGNED';
+    return truck?.plate_number ||
+      tr('NOT ASSIGNED', 'WALANG NAKATALAGA');
   };
 
   const renderScheduleDetails = (schedule) => (
@@ -257,7 +312,8 @@ export function ScheduleScreen({
               { color: textPrimary },
             ]}
           >
-            {schedule.waste_type?.toUpperCase() || 'COLLECTION'}
+            {schedule.waste_type?.toUpperCase() ||
+              tr('COLLECTION', 'KOLEKSYON')}
           </Text>
 
           <Text
@@ -281,14 +337,14 @@ export function ScheduleScreen({
 
       <View style={styles.scheduleBottom}>
         <Text style={styles.dayText}>
-          {schedule.collection_date
-            ? formatDate(schedule.collection_date)
-            : 'Date unavailable'}
+          {formatDate(schedule.collection_date, language)}
         </Text>
 
         {isDriver && (
           <TouchableOpacity onPress={onViewRouteClick}>
-            <Text style={styles.viewRouteText}>View Route</Text>
+            <Text style={styles.viewRouteText}>
+              {tr('View Route', 'Tingnan ang Ruta')}
+            </Text>
           </TouchableOpacity>
         )}
       </View>
@@ -302,17 +358,19 @@ export function ScheduleScreen({
         keyboardShouldPersistTaps="handled"
       >
         <Text style={[styles.pageTitle, { color: textPrimary }]}>
-          Schedule
+          {tr('Schedule', 'Iskedyul')}
         </Text>
 
         {/* CURRENT COLLECTION */}
         <View style={styles.sectionHeader}>
           <Text style={[styles.sectionLabel, { color: textSecondary }]}>
-            CURRENT COLLECTION
+            {tr('CURRENT COLLECTION', 'KASALUKUYANG KOLEKSYON')}
           </Text>
 
           <View style={styles.todayBadge}>
-            <Text style={styles.todayBadgeText}>TODAY</Text>
+            <Text style={styles.todayBadgeText}>
+              {tr('TODAY', 'NGAYON')}
+            </Text>
           </View>
         </View>
 
@@ -333,7 +391,10 @@ export function ScheduleScreen({
             />
 
             <Text style={[styles.messageText, { color: textSecondary }]}>
-              Loading today's collection...
+              {tr(
+                "Loading today's collection...",
+                'Kinukuha ang koleksyon para sa araw na ito...'
+              )}
             </Text>
           </View>
         ) : loadError ? (
@@ -344,7 +405,7 @@ export function ScheduleScreen({
             ]}
           >
             <Text style={styles.errorTitle}>
-              Unable to load schedule
+              {tr('Unable to load schedule', 'Hindi ma-load ang iskedyul')}
             </Text>
 
             <Text style={[styles.messageText, { color: textSecondary }]}>
@@ -355,7 +416,9 @@ export function ScheduleScreen({
               style={styles.retryButton}
               onPress={loadSchedule}
             >
-              <Text style={styles.retryButtonText}>Try Again</Text>
+              <Text style={styles.retryButtonText}>
+                {tr('Try Again', 'Subukan Muli')}
+              </Text>
             </TouchableOpacity>
           </View>
         ) : currentSchedule ? (
@@ -382,12 +445,17 @@ export function ScheduleScreen({
                 { color: textPrimary },
               ]}
             >
-              No collection scheduled today
+              {tr(
+                'No collection scheduled today',
+                'Walang nakaiskedyul na koleksyon ngayong araw'
+              )}
             </Text>
 
             <Text style={[styles.messageText, { color: textSecondary }]}>
-              There is no garbage collection assigned for today.
-              Please check the upcoming collection below.
+              {tr(
+                'There is no garbage collection assigned for today. Please check the upcoming collection below.',
+                'Walang nakatalagang koleksyon ng basura ngayong araw. Tingnan ang mga susunod na iskedyul sa ibaba.'
+              )}
             </Text>
           </View>
         )}
@@ -395,7 +463,7 @@ export function ScheduleScreen({
         {/* UPCOMING COLLECTION */}
         <View style={styles.upcomingSection}>
           <Text style={[styles.sectionLabel, { color: textSecondary }]}>
-            UPCOMING COLLECTION
+            {tr('UPCOMING COLLECTION', 'MGA SUSUNOD NA KOLEKSYON')}
           </Text>
 
           {loading ? (
@@ -414,11 +482,9 @@ export function ScheduleScreen({
                 { backgroundColor: cardSurface },
               ]}
             >
-              {/* SELECTED COLLECTION DETAILS */}
               {selectedUpcomingSchedule &&
                 renderScheduleDetails(selectedUpcomingSchedule)}
 
-              {/* DROPDOWN INSIDE THE SAME CARD */}
               <View style={styles.scheduleDivider} />
 
               <TouchableOpacity
@@ -433,7 +499,7 @@ export function ScheduleScreen({
                   ]}
                 >
                   {selectedUpcomingSchedule?.waste_type?.toUpperCase() ||
-                    'SELECT COLLECTION'}
+                    tr('SELECT COLLECTION', 'PUMILI NG KOLEKSYON')}
                 </Text>
 
                 <Text style={styles.dropdownArrow}>▼</Text>
@@ -452,11 +518,17 @@ export function ScheduleScreen({
                   { color: textPrimary },
                 ]}
               >
-                No upcoming collections
+                {tr(
+                  'No upcoming collections',
+                  'Walang mga susunod na koleksyon'
+                )}
               </Text>
 
               <Text style={[styles.messageText, { color: textSecondary }]}>
-                There are currently no future collection schedules available.
+                {tr(
+                  'There are currently no future collection schedules available.',
+                  'Wala pang nakatalagang mga susunod na iskedyul ng koleksyon.'
+                )}
               </Text>
             </View>
           )}
@@ -466,16 +538,18 @@ export function ScheduleScreen({
         {isResident && (
           <View style={styles.reportSection}>
             <Text style={[styles.reportTitle, { color: textPrimary }]}>
-              Report an Issue
+              {tr('Report an Issue', 'Mag-ulat ng Problema')}
             </Text>
 
             <Text style={[styles.reportDescription, { color: textSecondary }]}>
-              Let us know if you experience a problem with the garbage
-              collection service.
+              {tr(
+                'Let us know if you experience a problem with the garbage collection service.',
+                'Ipaalam sa amin kung nakaranas ka ng problema sa serbisyo ng pangongolekta ng basura.'
+              )}
             </Text>
 
             <Text style={[styles.fieldLabel, { color: textPrimary }]}>
-              Select an issue
+              {tr('Select an issue', 'Pumili ng problema')}
             </Text>
 
             <TouchableOpacity
@@ -499,7 +573,12 @@ export function ScheduleScreen({
                   },
                 ]}
               >
-                {selectedIssue || 'Choose an issue to report'}
+                {selectedIssue
+                  ? getIssueLabel(selectedIssue)
+                  : tr(
+                      'Choose an issue to report',
+                      'Pumili ng problemang iuulat'
+                    )}
               </Text>
 
               <Text style={styles.selectorArrow}>▼</Text>
@@ -508,13 +587,16 @@ export function ScheduleScreen({
             {selectedIssue === 'Other' && (
               <View>
                 <Text style={[styles.fieldLabel, { color: textPrimary }]}>
-                  Additional comments
+                  {tr('Additional comments', 'Karagdagang komento')}
                 </Text>
 
                 <TextInput
                   value={comment}
                   onChangeText={setComment}
-                  placeholder="Please describe the issue..."
+                  placeholder={tr(
+                    'Please describe the issue...',
+                    'Pakilarawan ang problema...'
+                  )}
                   placeholderTextColor={darkMode ? '#929AA5' : '#89939E'}
                   multiline
                   textAlignVertical="top"
@@ -542,7 +624,9 @@ export function ScheduleScreen({
               {submitting ? (
                 <ActivityIndicator color="#FFFFFF" />
               ) : (
-                <Text style={styles.reportButtonText}>Report</Text>
+                <Text style={styles.reportButtonText}>
+                  {tr('Report', 'Iulat')}
+                </Text>
               )}
             </TouchableOpacity>
           </View>
@@ -564,7 +648,7 @@ export function ScheduleScreen({
             ]}
           >
             <Text style={[styles.modalTitle, { color: textPrimary }]}>
-              Upcoming Collections
+              {tr('Upcoming Collections', 'Mga Susunod na Koleksyon')}
             </Text>
 
             <ScrollView
@@ -595,7 +679,7 @@ export function ScheduleScreen({
                           { color: textPrimary },
                         ]}
                       >
-                        {formatDate(item.collection_date)}
+                        {formatDate(item.collection_date, language)}
                       </Text>
 
                       <Text
@@ -604,7 +688,8 @@ export function ScheduleScreen({
                           { color: textSecondary },
                         ]}
                       >
-                        {item.waste_type?.toUpperCase() || 'COLLECTION'}
+                        {item.waste_type?.toUpperCase() ||
+                          tr('COLLECTION', 'KOLEKSYON')}
                         {' • '}
                         {formatTime(item.start_time)}
                       </Text>
@@ -622,7 +707,9 @@ export function ScheduleScreen({
               style={styles.closeButton}
               onPress={() => setShowUpcomingOptions(false)}
             >
-              <Text style={styles.closeButtonText}>Close</Text>
+              <Text style={styles.closeButtonText}>
+                {tr('Close', 'Isara')}
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -643,7 +730,7 @@ export function ScheduleScreen({
             ]}
           >
             <Text style={[styles.modalTitle, { color: textPrimary }]}>
-              Select an issue
+              {tr('Select an issue', 'Pumili ng problema')}
             </Text>
 
             <ScrollView style={styles.optionsScroll}>
@@ -675,7 +762,7 @@ export function ScheduleScreen({
                         { color: textPrimary },
                       ]}
                     >
-                      {option}
+                      {getIssueLabel(option)}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -686,7 +773,9 @@ export function ScheduleScreen({
               style={styles.closeButton}
               onPress={() => setShowIssueOptions(false)}
             >
-              <Text style={styles.closeButtonText}>Close</Text>
+              <Text style={styles.closeButtonText}>
+                {tr('Close', 'Isara')}
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -836,7 +925,6 @@ const styles = StyleSheet.create({
     marginLeft: 8,
   },
 
-  // Dropdown is integrated into the upcoming collection card.
   dropdownButton: {
     minHeight: 38,
     flexDirection: 'row',

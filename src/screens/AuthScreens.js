@@ -11,7 +11,10 @@ import {
 } from 'react-native';
 import { COLORS } from '../theme/colors';
 import { USER_ROLES } from '../models/gttmsData';
-import { GttmsAuthOutlinedButton, GttmsInputField } from '../components/GttmsComponents';
+import {
+  GttmsAuthOutlinedButton,
+  GttmsInputField,
+} from '../components/GttmsComponents';
 import { gttmsApi } from '../services/apiClient';
 
 const LOGO_WHITE = require('../../assets/gttms_logo.png');
@@ -38,85 +41,154 @@ export function LoginScreen({
   const isDriverRole = selectedRole === USER_ROLES.DRIVER;
 
   const handleLogin = async () => {
-  setStatusMessage('');
+    setStatusMessage('');
 
-  try {
-    const res = await onLoginSubmit(username, password, selectedRole);
-
-    if (!res.ok) {
-      setStatusMessage(res.message);
-    } else {
-      setStatusMessage('');
+    if (!username.trim() || !password) {
+      setStatusMessage('Enter your username and password.');
+      return;
     }
-  } catch (error) {
-    console.log('LOGIN SCREEN ERROR:', error);
-    setStatusMessage('Unable to log in. Please try again.');
-  }
-};
+
+    try {
+      const res = await onLoginSubmit(
+        username.trim(),
+        password,
+        selectedRole
+      );
+
+      if (!res?.ok) {
+        setStatusMessage(res?.message || 'Login failed. Please try again.');
+      } else {
+        setStatusMessage('');
+      }
+    } catch (error) {
+      console.log('LOGIN SCREEN ERROR:', error);
+      setStatusMessage('Unable to log in. Please try again.');
+    }
+  };
 
   const handleSendResidentOtp = async () => {
     const digits = resetContact.replace(/\D/g, '');
+
     if (digits.length !== 10 || !digits.startsWith('9')) {
       setResetSuccess(false);
-      setResetFeedback('Enter your registered 10-digit +63 mobile number (starting with 9).');
-      return;
-    }
-    const formattedPhone = `+63${digits}`;
-    await gttmsApi.requestResidentOtpReset({ phone: formattedPhone });
-    setOtpSent(true);
-    setResetSuccess(true);
-    setResetFeedback(`4-digit OTP sent to ${formattedPhone} (Demo OTP: 1234).`);
-  };
-
-  const handleRequestReset = async () => {
-    if (isDriverRole) {
-      const clean = resetContact.trim();
-      if (!clean) {
-        setResetSuccess(false);
-        setResetFeedback('Enter your registered phone number or email address.');
-        return;
-      }
-      const channel = clean.includes('@') ? 'email' : 'phone';
-      await gttmsApi.requestAdminPasswordReset({ contact: clean, channel });
-      setResetSuccess(true);
       setResetFeedback(
-        `Admin password reset request submitted via ${channel.toUpperCase()} for "${clean}".`
+        'Enter your registered 10-digit +63 mobile number (starting with 9).'
       );
       return;
     }
 
-    const res = onResetResidentPassword({
-      phone: resetContact,
-      otp: resetOtp,
-      newPassword,
-    });
-    if (res.ok) {
-      await gttmsApi.verifyResidentOtpReset({
-        phone: res.normalizedPhone,
+    try {
+      const formattedPhone = `+63${digits}`;
+
+      await gttmsApi.requestResidentOtpReset({
+        phone: formattedPhone,
+      });
+
+      setOtpSent(true);
+      setResetSuccess(true);
+      setResetFeedback(
+        `4-digit OTP sent to ${formattedPhone} (Demo OTP: 1234).`
+      );
+    } catch (error) {
+      console.log('RESIDENT OTP ERROR:', error);
+      setResetSuccess(false);
+      setResetFeedback('Unable to send OTP. Please try again.');
+    }
+  };
+
+  const handleRequestReset = async () => {
+    try {
+      if (isDriverRole) {
+        const clean = resetContact.trim();
+
+        if (!clean) {
+          setResetSuccess(false);
+          setResetFeedback(
+            'Enter your registered phone number or email address.'
+          );
+          return;
+        }
+
+        const channel = clean.includes('@') ? 'email' : 'phone';
+
+        await gttmsApi.requestAdminPasswordReset({
+          contact: clean,
+          channel,
+        });
+
+        setResetSuccess(true);
+        setResetFeedback(
+          `Admin password reset request submitted via ${channel.toUpperCase()} for "${clean}".`
+        );
+        return;
+      }
+
+      const res = onResetResidentPassword({
+        phone: resetContact,
         otp: resetOtp,
         newPassword,
       });
+
+      if (res.ok) {
+        await gttmsApi.verifyResidentOtpReset({
+          phone: res.normalizedPhone,
+          otp: resetOtp,
+          newPassword,
+        });
+      }
+
+      setResetSuccess(res.ok);
+      setResetFeedback(res.message);
+    } catch (error) {
+      console.log('PASSWORD RESET ERROR:', error);
+      setResetSuccess(false);
+      setResetFeedback('Unable to process the request. Please try again.');
     }
-    setResetSuccess(res.ok);
-    setResetFeedback(res.message);
+  };
+
+  const openResetModal = () => {
+    setResetContact('');
+    setResetOtp('');
+    setNewPassword('');
+    setOtpSent(false);
+    setResetSuccess(false);
+    setResetFeedback('');
+    setShowResetModal(true);
+  };
+
+  const changeRole = (role) => {
+    onSelectRole(role);
+    setStatusMessage('');
+    setUsername('');
+    setPassword('');
   };
 
   return (
     <View style={styles.container}>
-      <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-        <Image source={LOGO_WHITE} style={styles.logo} resizeMode="contain" />
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Image
+          source={LOGO_WHITE}
+          style={styles.logo}
+          resizeMode="contain"
+        />
 
-        {/* Role Selector Pill: Resident / Guest vs Staff-Verified Driver */}
+        {/* Resident / Driver Selector */}
         <View style={styles.rolePillWrap}>
           <TouchableOpacity
-            style={[styles.roleChip, selectedRole !== USER_ROLES.DRIVER && styles.roleChipActive]}
-            onPress={() => onSelectRole(USER_ROLES.RESIDENT)}
+            style={[
+              styles.roleChip,
+              !isDriverRole && styles.roleChipActive,
+            ]}
+            onPress={() => changeRole(USER_ROLES.RESIDENT)}
             activeOpacity={0.85}
           >
             <Text
               style={[
                 styles.roleChipText,
-                selectedRole !== USER_ROLES.DRIVER && styles.roleChipTextActive,
+                !isDriverRole && styles.roleChipTextActive,
               ]}
             >
               Resident / Guest
@@ -124,14 +196,17 @@ export function LoginScreen({
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={[styles.roleChip, selectedRole === USER_ROLES.DRIVER && styles.roleChipActive]}
-            onPress={() => onSelectRole(USER_ROLES.DRIVER)}
+            style={[
+              styles.roleChip,
+              isDriverRole && styles.roleChipActive,
+            ]}
+            onPress={() => changeRole(USER_ROLES.DRIVER)}
             activeOpacity={0.85}
           >
             <Text
               style={[
                 styles.roleChipText,
-                selectedRole === USER_ROLES.DRIVER && styles.roleChipTextActive,
+                isDriverRole && styles.roleChipTextActive,
               ]}
             >
               Driver (Staff)
@@ -139,28 +214,31 @@ export function LoginScreen({
           </TouchableOpacity>
         </View>
 
+        {/* Login Fields */}
         <View style={styles.formGap}>
-          <GttmsInputField value={username} onChangeText={setUsername} placeholder="Username" />
+          <GttmsInputField
+            value={username}
+            onChangeText={setUsername}
+            placeholder="Username"
+            autoCapitalize="none"
+            keyboardType="default"
+          />
+
           <View style={styles.spacer16} />
+
           <GttmsInputField
             value={password}
             onChangeText={setPassword}
             placeholder="Password"
             secureTextEntry
+            autoCapitalize="none"
           />
         </View>
 
+        {/* Password Reset */}
         <TouchableOpacity
           style={styles.forgotWrap}
-          onPress={() => {
-            setResetContact('');
-            setResetOtp('');
-            setNewPassword('');
-            setOtpSent(false);
-            setResetSuccess(false);
-            setResetFeedback('');
-            setShowResetModal(true);
-          }}
+          onPress={openResetModal}
         >
           <Text style={styles.forgotText}>
             {isDriverRole
@@ -170,28 +248,46 @@ export function LoginScreen({
         </TouchableOpacity>
 
         <View style={styles.spacer16} />
-        <GttmsAuthOutlinedButton text="LOGIN" onPress={handleLogin} />
+
+        <GttmsAuthOutlinedButton
+          text="LOGIN"
+          onPress={handleLogin}
+        />
 
         {statusMessage ? (
           <View style={styles.errorBanner}>
-            <Text style={styles.errorBannerText}>{statusMessage}</Text>
+            <Text style={styles.errorBannerText}>
+              {statusMessage}
+            </Text>
           </View>
         ) : (
           <Text style={styles.demoHint}>
-            Connected REST API • Demo: resident / gttms123 or driver / truck17
+            {isDriverRole
+              ? 'Driver Demo: driver / truck17'
+              : 'Demo: resident / gttms123 • Registered residents: use your username and password'}
           </Text>
         )}
 
-        {selectedRole !== USER_ROLES.DRIVER ? (
+        {/* Resident Links */}
+        {!isDriverRole ? (
           <View style={styles.bottomLinks}>
-            <Text style={styles.dontHaveText}>Don’t Have an Account?</Text>
+            <Text style={styles.dontHaveText}>
+              Don’t Have an Account?
+            </Text>
+
             <View style={styles.linkRow}>
               <TouchableOpacity onPress={onGoToSignUp}>
-                <Text style={styles.underlinedBoldLink}>Sign-Up</Text>
+                <Text style={styles.underlinedBoldLink}>
+                  Sign-Up
+                </Text>
               </TouchableOpacity>
+
               <Text style={styles.orText}>  or  </Text>
+
               <TouchableOpacity onPress={onContinueAsGuest}>
-                <Text style={styles.underlinedBoldLink}>Continue as Guest</Text>
+                <Text style={styles.underlinedBoldLink}>
+                  Continue as Guest
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -202,7 +298,7 @@ export function LoginScreen({
         )}
       </ScrollView>
 
-      {/* Password Reset Modal: SMS OTP on Registered Phone (Resident) vs Admin Reset (Staff) */}
+      {/* Password Reset Modal */}
       <Modal
         visible={showResetModal}
         transparent
@@ -212,8 +308,11 @@ export function LoginScreen({
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>
-              {isDriverRole ? 'Admin Password Reset' : 'Resident Password Reset (OTP)'}
+              {isDriverRole
+                ? 'Admin Password Reset'
+                : 'Resident Password Reset (OTP)'}
             </Text>
+
             <Text style={styles.modalDesc}>
               {isDriverRole
                 ? 'Enter your registered phone number (+63) or email so the Barangay Admin can verify and reset your staff password.'
@@ -233,6 +332,7 @@ export function LoginScreen({
               <>
                 <View style={styles.modalPhoneRow}>
                   <Text style={styles.modalPrefix}>+63</Text>
+
                   <TextInput
                     style={styles.modalPhoneInput}
                     value={resetContact}
@@ -242,8 +342,14 @@ export function LoginScreen({
                     keyboardType="phone-pad"
                     maxLength={10}
                   />
-                  <TouchableOpacity style={styles.sendOtpBtn} onPress={handleSendResidentOtp}>
-                    <Text style={styles.sendOtpBtnText}>{otpSent ? 'Resend' : 'Send OTP'}</Text>
+
+                  <TouchableOpacity
+                    style={styles.sendOtpBtn}
+                    onPress={handleSendResidentOtp}
+                  >
+                    <Text style={styles.sendOtpBtnText}>
+                      {otpSent ? 'Resend' : 'Send OTP'}
+                    </Text>
                   </TouchableOpacity>
                 </View>
 
@@ -273,7 +379,11 @@ export function LoginScreen({
               <Text
                 style={[
                   styles.resetResult,
-                  { color: resetSuccess ? COLORS.toggleOnTrack : COLORS.logoutRed },
+                  {
+                    color: resetSuccess
+                      ? COLORS.toggleOnTrack
+                      : COLORS.logoutRed,
+                  },
                 ]}
               >
                 {resetFeedback}
@@ -281,10 +391,17 @@ export function LoginScreen({
             ) : null}
 
             <View style={styles.modalActions}>
-              <TouchableOpacity onPress={() => setShowResetModal(false)} style={styles.modalBtnSec}>
+              <TouchableOpacity
+                onPress={() => setShowResetModal(false)}
+                style={styles.modalBtnSec}
+              >
                 <Text style={styles.modalBtnSecText}>Close</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={handleRequestReset} style={styles.modalBtnPri}>
+
+              <TouchableOpacity
+                onPress={handleRequestReset}
+                style={styles.modalBtnPri}
+              >
                 <Text style={styles.modalBtnPriText}>
                   {isDriverRole ? 'Send Request' : 'Reset Password'}
                 </Text>
@@ -297,20 +414,31 @@ export function LoginScreen({
   );
 }
 
-export function SignUpScreen({ onSignUpComplete, onBackToLogin }) {
+export function SignUpScreen({
+  onSignUpComplete,
+  onBackToLogin,
+}) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [phone, setPhone] = useState('');
   const [otpDigits, setOtpDigits] = useState(['', '', '', '']);
   const [errorMsg, setErrorMsg] = useState('');
-  const otpRefs = [useRef(null), useRef(null), useRef(null), useRef(null)];
+
+  const otpRefs = [
+    useRef(null),
+    useRef(null),
+    useRef(null),
+    useRef(null),
+  ];
 
   const handleOtpChange = (idx, text) => {
     const digit = text.replace(/\D/g, '').slice(-1);
     const updated = [...otpDigits];
+
     updated[idx] = digit;
     setOtpDigits(updated);
+
     if (digit && idx < 3) {
       otpRefs[idx + 1].current?.focus();
     }
@@ -324,6 +452,7 @@ export function SignUpScreen({ onSignUpComplete, onBackToLogin }) {
       phone,
       otp: otpDigits.join(''),
     });
+
     if (!res.ok) {
       setErrorMsg(res.message);
     } else {
@@ -333,28 +462,46 @@ export function SignUpScreen({ onSignUpComplete, onBackToLogin }) {
 
   return (
     <View style={styles.container}>
-      <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-        <Image source={LOGO_WHITE} style={styles.logoSmall} resizeMode="contain" />
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Image
+          source={LOGO_WHITE}
+          style={styles.logoSmall}
+          resizeMode="contain"
+        />
+
         <Text style={styles.signUpSub}>
           Resident Self-Registration • Auto-removed if inactive 1 month
         </Text>
 
-        <GttmsInputField value={username} onChangeText={setUsername} placeholder="Username" />
+        <GttmsInputField
+          value={username}
+          onChangeText={setUsername}
+          placeholder="Username"
+        />
+
         <View style={styles.spacer12} />
+
         <GttmsInputField
           value={password}
           onChangeText={setPassword}
           placeholder="Password"
           secureTextEntry
         />
+
         <View style={styles.spacer12} />
+
         <GttmsInputField
           value={confirmPassword}
           onChangeText={setConfirmPassword}
           placeholder="Confirm Password"
           secureTextEntry
         />
+
         <View style={styles.spacer12} />
+
         <GttmsInputField
           value={phone}
           onChangeText={setPhone}
@@ -365,6 +512,7 @@ export function SignUpScreen({ onSignUpComplete, onBackToLogin }) {
         />
 
         <Text style={styles.otpHeading}>4-Pin OTP</Text>
+
         <View style={styles.otpRow}>
           {otpDigits.map((digit, idx) => (
             <View key={idx} style={styles.otpBox}>
@@ -382,16 +530,27 @@ export function SignUpScreen({ onSignUpComplete, onBackToLogin }) {
         </View>
 
         <View style={styles.spacer20} />
-        <GttmsAuthOutlinedButton text="SIGN-UP" onPress={handleSubmit} />
+
+        <GttmsAuthOutlinedButton
+          text="SIGN-UP"
+          onPress={handleSubmit}
+        />
 
         {errorMsg ? (
           <View style={styles.errorBanner}>
-            <Text style={styles.errorBannerText}>{errorMsg}</Text>
+            <Text style={styles.errorBannerText}>
+              {errorMsg}
+            </Text>
           </View>
         ) : null}
 
-        <TouchableOpacity style={styles.backToLoginWrap} onPress={onBackToLogin}>
-          <Text style={styles.underlinedBoldLink}>Already have an account? Login</Text>
+        <TouchableOpacity
+          style={styles.backToLoginWrap}
+          onPress={onBackToLogin}
+        >
+          <Text style={styles.underlinedBoldLink}>
+            Already have an account? Login
+          </Text>
         </TouchableOpacity>
       </ScrollView>
     </View>
@@ -445,22 +604,28 @@ const styles = StyleSheet.create({
     width: '100%',
     marginTop: 20,
   },
-  spacer12: { height: 12 },
-  spacer16: { height: 16 },
-  spacer20: { height: 22 },
-forgotWrap: {
-  alignSelf: 'center',
-  alignItems: 'center',
-  width: '100%',
-  marginTop: 14,
-},
-forgotText: {
-  fontSize: 15,
-  fontWeight: '700',
-  color: '#FFFFFF',
-  textDecorationLine: 'underline',
-  textAlign: 'center',
-},
+  spacer12: {
+    height: 12,
+  },
+  spacer16: {
+    height: 16,
+  },
+  spacer20: {
+    height: 22,
+  },
+  forgotWrap: {
+    alignSelf: 'center',
+    alignItems: 'center',
+    width: '100%',
+    marginTop: 14,
+  },
+  forgotText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#FFFFFF',
+    textDecorationLine: 'underline',
+    textAlign: 'center',
+  },
   errorBanner: {
     width: '100%',
     marginTop: 14,
@@ -480,6 +645,7 @@ forgotText: {
     fontSize: 12,
     fontWeight: '700',
     textAlign: 'center',
+    lineHeight: 18,
   },
   bottomLinks: {
     width: '100%',

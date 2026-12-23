@@ -15,7 +15,10 @@ import { GttmsToggleSwitch } from '../components/GttmsComponents';
 
 export function SettingsScreen({
   state,
+  language = 'English',
+  onSelectLanguage,
   onEditName,
+  onEditLocation,
   onTogglePush,
   onToggleSms,
   onSelectAlertLead,
@@ -31,9 +34,11 @@ export function SettingsScreen({
   const [showEditModal, setShowEditModal] = useState(false);
   const [editedName, setEditedName] = useState(state.displayName);
   const [showAlertModal, setShowAlertModal] = useState(false);
+  const [showLanguageModal, setShowLanguageModal] = useState(false);
 
   const isGuest = state.userRole === USER_ROLES.GUEST;
   const isDriver = state.userRole === USER_ROLES.DRIVER;
+  const isResident = state.userRole === USER_ROLES.RESIDENT;
   const darkMode = state.darkModeEnabled;
 
   const bg = darkMode ? COLORS.darkBg : COLORS.lightBg;
@@ -44,8 +49,23 @@ export function SettingsScreen({
 
   const logoutColor = isGuest ? COLORS.inactiveGrey : COLORS.logoutRed;
 
+  const handleProfileEdit = () => {
+    if (isGuest) return;
+
+    if (isResident) {
+      onEditLocation?.();
+      return;
+    }
+
+    setEditedName(state.displayName);
+    setShowEditModal(true);
+  };
+
   return (
-    <ScrollView style={[styles.root, { backgroundColor: bg }]} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={[styles.root, { backgroundColor: bg }]}
+      contentContainerStyle={styles.content}
+    >
       <Text style={[styles.pageTitle, { color: textPrimary }]}>Settings</Text>
 
       {/* Profile Card */}
@@ -53,16 +73,19 @@ export function SettingsScreen({
         <View style={styles.avatarBadge}>
           <Text style={styles.avatarText}>{state.avatarTag}</Text>
         </View>
+
         <View style={styles.profileInfo}>
-          <Text style={[styles.profileName, { color: textPrimary }]}>{state.displayName}</Text>
-          <Text style={[styles.profileSub, { color: textSub }]}>{state.subtitle}</Text>
+          <Text style={[styles.profileName, { color: textPrimary }]}>
+            {state.displayName}
+          </Text>
+          <Text style={[styles.profileSub, { color: textSub }]}>
+            {state.subtitle}
+          </Text>
         </View>
+
         <TouchableOpacity
           disabled={isGuest}
-          onPress={() => {
-            setEditedName(state.displayName);
-            setShowEditModal(true);
-          }}
+          onPress={handleProfileEdit}
           style={[
             styles.editBtn,
             { backgroundColor: isGuest ? COLORS.inactiveGrey : COLORS.brandBlue },
@@ -74,7 +97,10 @@ export function SettingsScreen({
 
       {isDriver ? (
         <View>
-          <Text style={[styles.sectionLabel, { color: slateLabel }]}>LOCATION SHARING</Text>
+          <Text style={[styles.sectionLabel, { color: slateLabel }]}>
+            LOCATION SHARING
+          </Text>
+
           <View style={[styles.sectionCard, { backgroundColor: cardBg }]}>
             <ToggleRow
               title="Share Location During Collection"
@@ -82,7 +108,9 @@ export function SettingsScreen({
               onValueChange={onToggleShareLocation}
               textColor={textPrimary}
             />
+
             <View style={styles.innerDivider} />
+
             <ToggleRow
               title="Keep Screen on During Collection"
               checked={state.keepScreenOnDuringCollection}
@@ -91,7 +119,10 @@ export function SettingsScreen({
             />
           </View>
 
-          <Text style={[styles.sectionLabel, { color: slateLabel }]}>NAVIGATION AND ALERTS</Text>
+          <Text style={[styles.sectionLabel, { color: slateLabel }]}>
+            NAVIGATION AND ALERTS
+          </Text>
+
           <View style={[styles.sectionCard, { backgroundColor: cardBg }]}>
             <ToggleRow
               title="TTS Prompt on Next Stop"
@@ -99,7 +130,9 @@ export function SettingsScreen({
               onValueChange={onToggleTts}
               textColor={textPrimary}
             />
+
             <View style={styles.innerDivider} />
+
             <ToggleRow
               title="Schedule Changes"
               checked={state.scheduleChangesAlert}
@@ -110,7 +143,10 @@ export function SettingsScreen({
         </View>
       ) : (
         <View>
-          <Text style={[styles.sectionLabel, { color: slateLabel }]}>NOTIFICATIONS</Text>
+          <Text style={[styles.sectionLabel, { color: slateLabel }]}>
+            NOTIFICATIONS
+          </Text>
+
           <View style={styles.notifWrap}>
             <View
               pointerEvents={isGuest ? 'none' : 'auto'}
@@ -123,7 +159,9 @@ export function SettingsScreen({
                 disabled={isGuest}
                 textColor={textPrimary}
               />
+
               <View style={styles.innerDivider} />
+
               <ToggleRow
                 title="Opt-In SMS Fallback Alerts"
                 checked={state.smsNotificationsEnabled}
@@ -131,13 +169,18 @@ export function SettingsScreen({
                 disabled={isGuest}
                 textColor={textPrimary}
               />
+
               <View style={styles.innerDivider} />
+
               <TouchableOpacity
                 disabled={isGuest}
                 onPress={() => setShowAlertModal(true)}
                 style={styles.rowContainer}
               >
-                <Text style={[styles.rowTitle, { color: textPrimary }]}>When to Alert?</Text>
+                <Text style={[styles.rowTitle, { color: textPrimary }]}>
+                  When to Alert?
+                </Text>
+
                 <View style={styles.alertValueRow}>
                   <Text style={[styles.alertLeadText, { color: textSub }]}>
                     {state.alertLeadOption}
@@ -149,11 +192,18 @@ export function SettingsScreen({
 
             {isGuest ? (
               <View style={styles.guestOverlay} pointerEvents="auto">
-                <TouchableOpacity onPress={onLoginFromGuest || onLogoutClick} activeOpacity={0.85}>
+                <TouchableOpacity
+                  onPress={onLoginFromGuest || onLogoutClick}
+                  activeOpacity={0.85}
+                >
                   <Text style={styles.guestOverlayTitle}>Login to Access</Text>
                 </TouchableOpacity>
+
                 <View style={styles.guestOverlayRow}>
-                  <Text style={styles.guestOverlaySub}>Don’t Have an Account?</Text>
+                  <Text style={styles.guestOverlaySub}>
+                    Don’t Have an Account?
+                  </Text>
+
                   <TouchableOpacity
                     style={styles.guestSignUpPill}
                     onPress={onSignUpFromGuest}
@@ -168,7 +218,10 @@ export function SettingsScreen({
         </View>
       )}
 
-      <Text style={[styles.sectionLabel, { color: slateLabel }]}>PREFERENCES & RETENTION</Text>
+      <Text style={[styles.sectionLabel, { color: slateLabel }]}>
+        PREFERENCES & RETENTION
+      </Text>
+
       <View style={[styles.sectionCard, { backgroundColor: cardBg }]}>
         <ToggleRow
           title="Dark Mode"
@@ -176,11 +229,36 @@ export function SettingsScreen({
           onValueChange={onToggleDarkMode}
           textColor={textPrimary}
         />
+
         <View style={styles.innerDivider} />
+
+        <TouchableOpacity
+          onPress={() => setShowLanguageModal(true)}
+          style={styles.rowContainer}
+          activeOpacity={0.7}
+        >
+          <Text style={[styles.rowTitle, { color: textPrimary }]}>
+            Language
+          </Text>
+
+          <View style={styles.alertValueRow}>
+            <Text style={[styles.alertLeadText, { color: textSub }]}>
+              {language}
+            </Text>
+            <Ionicons name="chevron-down" size={16} color={slateLabel} />
+          </View>
+        </TouchableOpacity>
+
+        <View style={styles.innerDivider} />
+
         <View style={styles.policyRow}>
-          <Text style={[styles.policyTitle, { color: textPrimary }]}>Account Policy</Text>
+          <Text style={[styles.policyTitle, { color: textPrimary }]}>
+            Account Policy
+          </Text>
+
           <Text style={[styles.policyDesc, { color: textSub }]}>
-            Inactive accounts are automatically removed after 1 month (30 days). Residents reset passwords via OTP (+63 phone); Staff resets use Admin.
+            Inactive accounts are automatically removed after 1 month (30 days).
+            Residents reset passwords via OTP (+63 phone); Staff resets use Admin.
           </Text>
         </View>
       </View>
@@ -206,6 +284,7 @@ export function SettingsScreen({
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: cardBg }]}>
             <Text style={styles.modalTitle}>Edit Profile Name</Text>
+
             <TextInput
               style={[styles.modalInput, { color: textPrimary }]}
               value={editedName}
@@ -213,10 +292,17 @@ export function SettingsScreen({
               placeholder="Display Name"
               placeholderTextColor={COLORS.lightPlaceholder}
             />
+
             <View style={styles.modalActions}>
-              <TouchableOpacity onPress={() => setShowEditModal(false)} style={styles.modalBtnSec}>
-                <Text style={[styles.modalBtnSecText, { color: textSub }]}>Cancel</Text>
+              <TouchableOpacity
+                onPress={() => setShowEditModal(false)}
+                style={styles.modalBtnSec}
+              >
+                <Text style={[styles.modalBtnSecText, { color: textSub }]}>
+                  Cancel
+                </Text>
               </TouchableOpacity>
+
               <TouchableOpacity
                 onPress={() => {
                   if (editedName.trim()) onEditName(editedName.trim());
@@ -241,6 +327,7 @@ export function SettingsScreen({
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: cardBg }]}>
             <Text style={styles.modalTitle}>When to Alert?</Text>
+
             {ALERT_LEAD_OPTIONS.map((opt) => (
               <TouchableOpacity
                 key={opt}
@@ -254,8 +341,12 @@ export function SettingsScreen({
                   style={[
                     styles.leadOptionText,
                     {
-                      color: opt === state.alertLeadOption ? COLORS.brandBlue : textPrimary,
-                      fontWeight: opt === state.alertLeadOption ? '800' : '600',
+                      color:
+                        opt === state.alertLeadOption
+                          ? COLORS.brandBlue
+                          : textPrimary,
+                      fontWeight:
+                        opt === state.alertLeadOption ? '800' : '600',
                     },
                   ]}
                 >
@@ -266,15 +357,73 @@ export function SettingsScreen({
           </View>
         </View>
       </Modal>
+
+      {/* Language Selection Modal */}
+      <Modal
+        visible={showLanguageModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowLanguageModal(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: cardBg }]}>
+            <Text style={styles.modalTitle}>Select Language</Text>
+
+            {['English', 'Tagalog'].map((option) => (
+              <TouchableOpacity
+                key={option}
+                onPress={() => {
+                  onSelectLanguage?.(option);
+                  setShowLanguageModal(false);
+                }}
+                style={styles.languageOptionItem}
+              >
+                <Text
+                  style={[
+                    styles.languageOptionText,
+                    {
+                      color:
+                        language === option
+                          ? COLORS.brandBlue
+                          : textPrimary,
+                      fontWeight: language === option ? '800' : '600',
+                    },
+                  ]}
+                >
+                  {option}
+                </Text>
+
+                {language === option ? (
+                  <Ionicons
+                    name="checkmark-circle"
+                    size={20}
+                    color={COLORS.brandBlue}
+                  />
+                ) : null}
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
 
-function ToggleRow({ title, checked, onValueChange, disabled = false, textColor }) {
+function ToggleRow({
+  title,
+  checked,
+  onValueChange,
+  disabled = false,
+  textColor,
+}) {
   return (
     <View style={styles.rowContainer}>
       <Text style={[styles.rowTitle, { color: textColor }]}>{title}</Text>
-      <GttmsToggleSwitch checked={checked} onValueChange={onValueChange} disabled={disabled} />
+      <GttmsToggleSwitch
+        checked={checked}
+        onValueChange={onValueChange}
+        disabled={disabled}
+      />
     </View>
   );
 }
@@ -282,7 +431,12 @@ function ToggleRow({ title, checked, onValueChange, disabled = false, textColor 
 const styles = StyleSheet.create({
   root: { flex: 1 },
   content: { paddingHorizontal: 18, paddingTop: 28, paddingBottom: 32 },
-  pageTitle: { fontSize: 32, fontWeight: '800', marginBottom: 18, paddingHorizontal: 6 },
+  pageTitle: {
+    fontSize: 32,
+    fontWeight: '800',
+    marginBottom: 18,
+    paddingHorizontal: 6,
+  },
   profileCard: {
     borderRadius: 14,
     borderWidth: 2,
@@ -368,7 +522,12 @@ const styles = StyleSheet.create({
   guestSignUpText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
   policyRow: { paddingHorizontal: 16, paddingVertical: 12 },
   policyTitle: { fontSize: 14, fontWeight: '800' },
-  policyDesc: { fontSize: 12, fontWeight: '600', marginTop: 4, lineHeight: 17 },
+  policyDesc: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 4,
+    lineHeight: 17,
+  },
   logoutCard: {
     marginTop: 22,
     height: 44,
@@ -393,7 +552,12 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: COLORS.brandBlue,
   },
-  modalTitle: { fontSize: 19, fontWeight: '800', color: COLORS.brandBlue, marginBottom: 8 },
+  modalTitle: {
+    fontSize: 19,
+    fontWeight: '800',
+    color: COLORS.brandBlue,
+    marginBottom: 8,
+  },
   modalInput: {
     marginTop: 6,
     height: 48,
@@ -404,7 +568,12 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
   },
-  modalActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 16 },
+  modalActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+    marginTop: 16,
+  },
   modalBtnSec: { paddingHorizontal: 12, paddingVertical: 10 },
   modalBtnSecText: { fontSize: 14, fontWeight: '700' },
   modalBtnPri: {
@@ -416,4 +585,12 @@ const styles = StyleSheet.create({
   modalBtnPriText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
   leadOptionItem: { paddingVertical: 12 },
   leadOptionText: { fontSize: 15 },
+  languageOptionItem: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+  },
+  languageOptionText: { fontSize: 15 },
 });
