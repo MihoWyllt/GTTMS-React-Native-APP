@@ -1,4 +1,3 @@
-
 import { supabase } from './src/lib/supabase';
 import React, { useState, useEffect } from 'react';
 import {
@@ -24,7 +23,6 @@ import {
   MAIN_TABS,
   USER_ROLES,
   WEEK_SCHEDULE,
-  advanceDriverStop,
   authenticateUser,
   avatarFromName,
   buildGuestSession,
@@ -56,6 +54,7 @@ const INITIAL_STATE = {
   selectedDayIndex: new Date().getDay(),
   isMapSheetExpanded: true,
   isRouteStarted: false,
+  isCollectionPaused: false,
   activeTripId: null,
   currentStopIndex: 2,
   truckFillPercent: 50,
@@ -164,11 +163,13 @@ export default function App() {
   // --------------------------------------------------
 
   useEffect(() => {
+    const tripId = uiState.activeTripId;
+
     const shouldBroadcast =
       uiState.authRoute === AUTH_ROUTES.MAIN &&
       uiState.userRole === USER_ROLES.DRIVER &&
       uiState.isRouteStarted &&
-      !!uiState.activeTripId &&
+      !!tripId &&
       uiState.shareLocationDuringCollection;
 
     if (!shouldBroadcast) {
@@ -179,6 +180,85 @@ export default function App() {
     let locationSubscription = null;
     let uploadInProgress = false;
     let hasReportedSuccess = false;
+    let successfulUploadCount = 0;
+    let lastSuccessfulUploadAt = null;
+
+    const uploadLocation = async (location, source) => {
+      if (cancelled || uploadInProgress) return;
+
+      const coordinates = location?.coords;
+
+      if (
+        !coordinates ||
+        !Number.isFinite(coordinates.latitude) ||
+        !Number.isFinite(coordinates.longitude)
+      ) {
+        console.log('DRIVER GPS: Invalid coordinates ignored.');
+        return;
+      }
+
+      uploadInProgress = true;
+
+      try {
+        const uploadStartedAt = Date.now();
+
+        console.log('DRIVER GPS: Uploading location.', {
+          tripId,
+          source,
+          latitude: coordinates.latitude,
+          longitude: coordinates.longitude,
+          accuracy: coordinates.accuracy,
+        });
+
+        await gttmsApi.sendDriverGps({
+          tripId,
+          latitude: coordinates.latitude,
+          longitude: coordinates.longitude,
+          speed: coordinates.speed,
+          bearing: coordinates.heading,
+        });
+
+        if (cancelled) return;
+
+        successfulUploadCount += 1;
+        lastSuccessfulUploadAt = Date.now();
+
+        console.log('DRIVER GPS: Upload successful.', {
+          tripId,
+          uploadNumber: successfulUploadCount,
+          source,
+          uploadDurationMs: lastSuccessfulUploadAt - uploadStartedAt,
+          recordedAt: new Date(lastSuccessfulUploadAt).toISOString(),
+        });
+
+        if (!hasReportedSuccess) {
+          hasReportedSuccess = true;
+          console.log('DRIVER GPS: First location uploaded.');
+        }
+
+        setUiState((prev) => ({
+          ...prev,
+          telemetryQueueNote: prev.isCollectionPaused
+            ? 'Collection paused. GPS broadcasting active.'
+            : 'GPS broadcasting active',
+        }));
+      } catch (error) {
+        console.log(
+          'DRIVER GPS UPLOAD ERROR:',
+          error?.message || error
+        );
+
+        if (!cancelled) {
+          setUiState((prev) => ({
+            ...prev,
+            telemetryQueueNote:
+              `GPS upload failed: ${error?.message || 'Unknown error'}`,
+          }));
+        }
+      } finally {
+        uploadInProgress = false;
+      }
+    };
 
     const startGpsBroadcast = async () => {
       try {
@@ -202,7 +282,7 @@ export default function App() {
 
         console.log(
           'DRIVER GPS: Permission granted. Starting broadcast.',
-          uiState.activeTripId
+          tripId
         );
 
         setUiState((prev) => ({
@@ -210,66 +290,36 @@ export default function App() {
           telemetryQueueNote: 'GPS broadcasting...',
         }));
 
+        // Upload one fresh fix immediately instead of waiting for the first watch callback.
+        try {
+          const initialLocation =
+            await Location.getCurrentPositionAsync({
+              accuracy: Location.Accuracy.High,
+            });
+
+          if (!cancelled) {
+            await uploadLocation(initialLocation, 'initial');
+          }
+        } catch (error) {
+          console.log(
+            'DRIVER GPS: Initial location unavailable; waiting for live updates.',
+            error?.message || error
+          );
+        }
+
+        if (cancelled) return;
+
         locationSubscription =
           await Location.watchPositionAsync(
             {
               accuracy: Location.Accuracy.High,
               timeInterval: 5000,
-              distanceInterval: 5,
+              // Allow updates even when the truck is stationary.
+              distanceInterval: 0,
               mayShowUserSettingsDialog: true,
             },
             async (location) => {
-              if (cancelled || uploadInProgress) return;
-
-              const coordinates = location?.coords;
-
-              if (
-                !coordinates ||
-                !Number.isFinite(coordinates.latitude) ||
-                !Number.isFinite(coordinates.longitude)
-              ) {
-                return;
-              }
-
-              uploadInProgress = true;
-
-              try {
-                await gttmsApi.sendDriverGps({
-                  tripId: uiState.activeTripId,
-                  latitude: coordinates.latitude,
-                  longitude: coordinates.longitude,
-                  speed: coordinates.speed,
-                  bearing: coordinates.heading,
-                });
-
-                if (cancelled) return;
-
-                if (!hasReportedSuccess) {
-                  hasReportedSuccess = true;
-
-                  console.log('DRIVER GPS: First location uploaded.');
-
-                  setUiState((prev) => ({
-                    ...prev,
-                    telemetryQueueNote: 'GPS broadcasting active',
-                  }));
-                }
-              } catch (error) {
-                console.log(
-                  'DRIVER GPS UPLOAD ERROR:',
-                  error?.message || error
-                );
-
-                if (!cancelled) {
-                  setUiState((prev) => ({
-                    ...prev,
-                    telemetryQueueNote:
-                      `GPS upload failed: ${error?.message || 'Unknown error'}`,
-                  }));
-                }
-              } finally {
-                uploadInProgress = false;
-              }
+              await uploadLocation(location, 'watch');
             }
           );
 
@@ -277,6 +327,12 @@ export default function App() {
           locationSubscription.remove();
           locationSubscription = null;
         }
+
+        console.log('DRIVER GPS: Location watcher active.', {
+          tripId,
+          requestedIntervalMs: 5000,
+          distanceIntervalMeters: 0,
+        });
       } catch (error) {
         console.log('DRIVER GPS START ERROR:', error);
 
@@ -300,7 +356,13 @@ export default function App() {
         locationSubscription = null;
       }
 
-      console.log('DRIVER GPS: Broadcast stopped.');
+      console.log('DRIVER GPS: Broadcast stopped.', {
+        tripId,
+        successfulUploads: successfulUploadCount,
+        lastSuccessfulUploadAt: lastSuccessfulUploadAt
+          ? new Date(lastSuccessfulUploadAt).toISOString()
+          : 'No successful uploads',
+      });
     };
   }, [
     uiState.authRoute,
@@ -700,6 +762,7 @@ export default function App() {
       avatarTag: auth.session.avatarTag,
       isMapSheetExpanded: true,
       isRouteStarted: false,
+      isCollectionPaused: false,
       activeTripId: null,
       telemetryQueueNote: '',
     }));
@@ -753,6 +816,10 @@ export default function App() {
       subtitle: guest.subtitle,
       avatarTag: guest.avatarTag,
       isMapSheetExpanded: true,
+      isRouteStarted: false,
+      isCollectionPaused: false,
+      activeTripId: null,
+      telemetryQueueNote: '',
     }));
   };
 
@@ -785,6 +852,10 @@ export default function App() {
         subtitle: 'Registered Resident',
         avatarTag: avatarFromName(reg.account.username),
         isMapSheetExpanded: true,
+        isRouteStarted: false,
+        isCollectionPaused: false,
+        activeTripId: null,
+        telemetryQueueNote: '',
       }));
     }
 
@@ -881,6 +952,7 @@ export default function App() {
       setUiState((prev) => ({
         ...prev,
         isRouteStarted: true,
+        isCollectionPaused: false,
         activeTripId: trip.trip_id,
         telemetryQueueNote: 'Trip started successfully',
       }));
@@ -890,6 +962,7 @@ export default function App() {
       setUiState((prev) => ({
         ...prev,
         isRouteStarted: false,
+        isCollectionPaused: false,
         activeTripId: null,
         telemetryQueueNote:
           error.message || 'Failed to start route',
@@ -898,33 +971,64 @@ export default function App() {
   };
 
   // --------------------------------------------------
-  // MARK COLLECTION STOP
+  // PAUSE / RESUME COLLECTION
   // --------------------------------------------------
 
-  const handleMarkCollected = async () => {
-    const { nextIndex, completedCycle } = advanceDriverStop(
-      uiState.currentStopIndex
-    );
+  const handleToggleCollectionPause = async () => {
+    if (
+      uiState.userRole !== USER_ROLES.DRIVER ||
+      !uiState.isRouteStarted ||
+      !uiState.activeTripId
+    ) {
+      console.log(
+        'COLLECTION PAUSE: No active driver trip.'
+      );
+      return;
+    }
 
-    const nextFill = Math.min(
-      95,
-      Math.max(20, (nextIndex + 1) * 18)
-    );
+    const willPause = !uiState.isCollectionPaused;
 
+    // Change only the pause state.
+    // The trip, current stop, and GPS broadcast remain active.
     setUiState((prev) => ({
       ...prev,
-      currentStopIndex: nextIndex,
-      isRouteStarted: !completedCycle,
-      truckFillPercent: nextFill,
+      isCollectionPaused: willPause,
+      telemetryQueueNote: willPause
+        ? 'Collection paused. GPS broadcasting remains active.'
+        : 'Collection resumed. GPS broadcasting remains active.',
     }));
 
-    await gttmsApi.streamDriverTelemetry({
-      stopIndex: nextIndex,
-      fillPercent: nextFill,
-      event: completedCycle
-        ? 'CYCLE_COMPLETED'
-        : 'STOP_COLLECTED',
-    });
+    console.log(
+      willPause
+        ? 'COLLECTION PAUSED'
+        : 'COLLECTION RESUMED'
+    );
+
+    try {
+      await gttmsApi.streamDriverTelemetry({
+        stopIndex: uiState.currentStopIndex,
+        fillPercent: uiState.truckFillPercent,
+        event: willPause
+          ? 'COLLECTION_PAUSED'
+          : 'COLLECTION_RESUMED',
+      });
+
+      console.log(
+        'COLLECTION PAUSE TELEMETRY SENT:',
+        willPause ? 'COLLECTION_PAUSED' : 'COLLECTION_RESUMED'
+      );
+    } catch (error) {
+      console.log(
+        'COLLECTION PAUSE TELEMETRY ERROR:',
+        error?.message || error
+      );
+
+      setUiState((prev) => ({
+        ...prev,
+        telemetryQueueNote:
+          `Collection state changed, but telemetry failed: ${error?.message || 'Unknown error'}`,
+      }));
+    }
   };
 
   const statusBarBg =
@@ -994,13 +1098,14 @@ export default function App() {
                   onBack={handleBackFromProfileSettings}
                   darkMode={uiState.darkModeEnabled}
                   isDemoMode={isDemoResident}
+                  language={uiState.language}
                 />
               ) : showMyLocation ? (
                 <MyLocationScreen
                   onBack={handleBackFromMyLocation}
-                  onOpenProfileSettings={handleOpenProfileSettings}
                   darkMode={uiState.darkModeEnabled}
                   isDemoMode={isDemoResident}
+                  language={uiState.language}
                 />
               ) : uiState.activeTab === MAIN_TABS.MAP ? (
                 <MapScreen
@@ -1013,7 +1118,7 @@ export default function App() {
                     }))
                   }
                   onStartRoute={handleStartRoute}
-                  onMarkCollected={handleMarkCollected}
+                  onToggleCollectionPause={handleToggleCollectionPause}
                 />
               ) : uiState.activeTab === MAIN_TABS.SCHEDULE ? (
                 <ScheduleScreen
@@ -1040,6 +1145,7 @@ export default function App() {
                   state={uiState}
                   language={uiState.language}
                   onSelectLanguage={handleSelectLanguage}
+                  onOpenProfileSettings={handleOpenProfileSettings}
                   onEditLocation={handleOpenMyLocation}
                   onEditName={(name) =>
                     setUiState((p) => ({

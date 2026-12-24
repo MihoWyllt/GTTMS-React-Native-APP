@@ -59,6 +59,19 @@ async function getRouteDetails(routeId = DEFAULT_ROUTE_ID) {
   return data;
 }
 
+// Fetches the saved OSRM road geometry through the read-only
+// Supabase RPC function. GeoJSON coordinates are [longitude, latitude].
+async function getRoutePathGeoJSON(routeId = DEFAULT_ROUTE_ID) {
+  const { data, error } = await supabase.rpc(
+    'get_route_path_geojson',
+    { p_route_id: routeId }
+  );
+
+  if (error) throw error;
+
+  return data || null;
+}
+
 async function getPickupSpots(routeId = DEFAULT_ROUTE_ID) {
   const { data, error } = await supabase.rpc(
     'get_pickup_spots_with_coordinates',
@@ -490,13 +503,19 @@ async function getLiveTrucks() {
 
 async function getRouteData(routeId = DEFAULT_ROUTE_ID) {
   try {
-    const [route, pickupSpots, schedules, assignedTruck] =
-      await Promise.all([
-        getRouteDetails(routeId),
-        getPickupSpots(routeId),
-        getRouteSchedule(routeId),
-        getAssignedTruck(routeId),
-      ]);
+    const [
+      route,
+      pickupSpots,
+      schedules,
+      assignedTruck,
+      routePathGeoJSON,
+    ] = await Promise.all([
+      getRouteDetails(routeId),
+      getPickupSpots(routeId),
+      getRouteSchedule(routeId),
+      getAssignedTruck(routeId),
+      getRoutePathGeoJSON(routeId),
+    ]);
 
     if (!route) {
       return {
@@ -508,7 +527,10 @@ async function getRouteData(routeId = DEFAULT_ROUTE_ID) {
     return {
       connected: true,
       data: {
-        route,
+        route: {
+          ...route,
+          path_geojson: routePathGeoJSON,
+        },
         pickupSpots,
         schedules,
         assignedTruck,
@@ -530,6 +552,7 @@ async function getRouteData(routeId = DEFAULT_ROUTE_ID) {
 
 export const gttmsApi = {
   getRouteDetails,
+  getRoutePathGeoJSON,
   getPickupSpots,
   getRouteSchedule,
   getAssignedTruck,

@@ -19,7 +19,11 @@ const GREEN = '#27834B';
 const DARK = '#172B22';
 const MUTED = '#748078';
 
-function buildPickerHtml(latitude, longitude) {
+function buildPickerHtml(latitude, longitude, isTagalog = false) {
+  const mapHint = isTagalog
+    ? 'Ilipat ang mapa upang maitapat ang pin sa inyong tahanan.'
+    : 'Move the map to place the pin on your home.';
+
   return `<!DOCTYPE html>
 <html>
 <head>
@@ -45,7 +49,7 @@ html,body,#map{
 </head>
 <body>
 <div id="map"></div>
-<div id="hint">Move the map to place the pin on your home.</div>
+<div id="hint">${mapHint}</div>
 <div id="pin">📍</div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
@@ -155,10 +159,15 @@ async function getReadableAddress(latitude, longitude) {
 
 export function MyLocationScreen({
   onBack,
-  onOpenProfileSettings = () => {},
   darkMode = false,
   isDemoMode = false,
+  language = 'English',
 }) {
+  const isTagalog = language === 'Tagalog';
+
+  const t = (english, tagalog) =>
+    isTagalog ? tagalog : english;
+
   const [savedAddress, setSavedAddress] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -194,19 +203,23 @@ export function MyLocationScreen({
           const location = JSON.parse(saved);
 
           setSavedAddress(
-            location.address || 'No home location saved yet.'
+            location.address ||
+              t('No home location saved yet.', 'Wala pang naka-save na lokasyon ng tahanan.')
           );
 
           setSelectedPoint(parseSavedCoordinates(location) || null);
         } else {
-          setSavedAddress('No home location saved yet.');
+          setSavedAddress(
+            t('No home location saved yet.', 'Wala pang naka-save na lokasyon ng tahanan.')
+          );
           setSelectedPoint(null);
         }
       } else {
         const profileLocation = await gttmsApi.getResidentLocation();
 
         setSavedAddress(
-          profileLocation.house_address || 'No home location saved yet.'
+          profileLocation.house_address ||
+            t('No home location saved yet.', 'Wala pang naka-save na lokasyon ng tahanan.')
         );
 
         const coordinates = parseSavedCoordinates(
@@ -217,7 +230,11 @@ export function MyLocationScreen({
       }
     } catch (error) {
       console.log('LOAD RESIDENT LOCATION ERROR:', error);
-      Alert.alert('Unable to load location', error.message);
+
+      Alert.alert(
+        t('Unable to load location', 'Hindi ma-load ang lokasyon'),
+        error.message
+      );
     } finally {
       setLoading(false);
     }
@@ -251,16 +268,22 @@ export function MyLocationScreen({
       setPickerVisible(false);
 
       Alert.alert(
-        'Location Saved',
-        'Your home location has been successfully updated.'
+        t('Location Saved', 'Na-save ang Lokasyon'),
+        t(
+          'Your home location has been successfully updated.',
+          'Matagumpay na na-update ang lokasyon ng inyong tahanan.'
+        )
       );
     } catch (error) {
       console.log('SAVE RESIDENT LOCATION ERROR:', error);
 
       Alert.alert(
-        'Unable to save location',
+        t('Unable to save location', 'Hindi ma-save ang lokasyon'),
         error.message ||
-          'Something went wrong while updating your home location.'
+          t(
+            'Something went wrong while updating your home location.',
+            'Nagkaroon ng problema habang ina-update ang lokasyon ng inyong tahanan.'
+          )
       );
     } finally {
       setSaving(false);
@@ -271,12 +294,18 @@ export function MyLocationScreen({
 
   const handleLiveLocation = () => {
     Alert.alert(
-      'Use Live Location?',
-      'GTTMS will access your phone GPS once to set your home location. Your current location will only be saved after confirmation.',
+      t('Use Live Location?', 'Gamitin ang Kasalukuyang Lokasyon?'),
+      t(
+        'GTTMS will access your phone GPS once to set your home location. Your current location will only be saved after confirmation.',
+        'Gagamitin ng GTTMS ang GPS ng inyong telepono upang itakda ang lokasyon ng inyong tahanan. Isi-save lamang ito kapag nakumpirma ninyo.'
+      ),
       [
-        { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Continue',
+          text: t('Cancel', 'Kanselahin'),
+          style: 'cancel',
+        },
+        {
+          text: t('Continue', 'Magpatuloy'),
           onPress: async () => {
             try {
               setSaving(true);
@@ -286,8 +315,11 @@ export function MyLocationScreen({
 
               if (permission.status !== 'granted') {
                 Alert.alert(
-                  'Permission Required',
-                  'Please allow location access to use Live Location.'
+                  t('Permission Required', 'Kailangan ng Pahintulot'),
+                  t(
+                    'Please allow location access to use Live Location.',
+                    'Payagan ang access sa lokasyon upang magamit ang Kasalukuyang Lokasyon.'
+                  )
                 );
                 return;
               }
@@ -306,12 +338,18 @@ export function MyLocationScreen({
               );
 
               Alert.alert(
-                'Confirm Home Location',
-                `Save this location as your home address?\n\n${address}`,
+                t('Confirm Home Location', 'Kumpirmahin ang Lokasyon ng Tahanan'),
+                `${t(
+                  'Save this location as your home address?',
+                  'I-save ba ang lokasyong ito bilang address ng inyong tahanan?'
+                )}\n\n${address}`,
                 [
-                  { text: 'Cancel', style: 'cancel' },
                   {
-                    text: 'Save Location',
+                    text: t('Cancel', 'Kanselahin'),
+                    style: 'cancel',
+                  },
+                  {
+                    text: t('Save Location', 'I-save ang Lokasyon'),
                     onPress: () =>
                       saveLocation(latitude, longitude, address),
                   },
@@ -321,8 +359,12 @@ export function MyLocationScreen({
               console.log('LIVE LOCATION ERROR:', error);
 
               Alert.alert(
-                'Location Error',
-                error.message || 'Unable to get your current location.'
+                t('Location Error', 'Error sa Lokasyon'),
+                error.message ||
+                  t(
+                    'Unable to get your current location.',
+                    'Hindi makuha ang inyong kasalukuyang lokasyon.'
+                  )
               );
             } finally {
               setSaving(false);
@@ -346,8 +388,11 @@ export function MyLocationScreen({
 
       if (permission.status !== 'granted') {
         Alert.alert(
-          'Location Permission Required',
-          'Please allow GTTMS to access your phone location so the map can start at your current position.'
+          t('Location Permission Required', 'Kailangan ng Pahintulot sa Lokasyon'),
+          t(
+            'Please allow GTTMS to access your phone location so the map can start at your current position.',
+            'Payagan ang GTTMS na gamitin ang lokasyon ng inyong telepono upang magsimula ang mapa sa inyong kasalukuyang kinaroroonan.'
+          )
         );
         return;
       }
@@ -369,8 +414,11 @@ export function MyLocationScreen({
 
       if (!result?.coords) {
         Alert.alert(
-          'Unable to Get Your Location',
-          'GTTMS could not get your current GPS position. Please check that your phone location is turned on and try again.'
+          t('Unable to Get Your Location', 'Hindi Makuha ang Inyong Lokasyon'),
+          t(
+            'GTTMS could not get your current GPS position. Please check that your phone location is turned on and try again.',
+            'Hindi makuha ng GTTMS ang inyong kasalukuyang GPS position. Tiyaking naka-on ang lokasyon ng inyong telepono at subukan muli.'
+          )
         );
         return;
       }
@@ -399,8 +447,12 @@ export function MyLocationScreen({
       console.log('OPEN LOCATION PICKER ERROR:', error);
 
       Alert.alert(
-        'Location Error',
-        error.message || 'Unable to open the location picker.'
+        t('Location Error', 'Error sa Lokasyon'),
+        error.message ||
+          t(
+            'Unable to open the location picker.',
+            'Hindi mabuksan ang pagpili ng lokasyon.'
+          )
       );
     } finally {
       setPickerLocating(false);
@@ -458,19 +510,28 @@ export function MyLocationScreen({
   const confirmPickedLocation = () => {
     if (!selectedPoint || !selectedAddress || pickerLoading) {
       Alert.alert(
-        'Please wait',
-        'The selected address is still being identified.'
+        t('Please wait', 'Mangyaring Maghintay'),
+        t(
+          'The selected address is still being identified.',
+          'Inaalam pa ang napiling address.'
+        )
       );
       return;
     }
 
     Alert.alert(
-      'Confirm Home Location',
-      `Save this selected location?\n\n${selectedAddress}`,
+      t('Confirm Home Location', 'Kumpirmahin ang Lokasyon ng Tahanan'),
+      `${t(
+        'Save this selected location?',
+        'I-save ba ang napiling lokasyong ito?'
+      )}\n\n${selectedAddress}`,
       [
-        { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Save Location',
+          text: t('Cancel', 'Kanselahin'),
+          style: 'cancel',
+        },
+        {
+          text: t('Save Location', 'I-save ang Lokasyon'),
           onPress: () =>
             saveLocation(
               selectedPoint.latitude,
@@ -492,7 +553,7 @@ export function MyLocationScreen({
         </TouchableOpacity>
 
         <Text style={[styles.title, { color: textColor }]}>
-          My Location
+          {t('My Location', 'Aking Lokasyon')}
         </Text>
 
         <View style={{ width: 42 }} />
@@ -509,13 +570,15 @@ export function MyLocationScreen({
           <Text style={styles.infoIcon}>ⓘ</Text>
 
           <Text style={styles.infoText}>
-            GTTMS can use your location to estimate the time of arrival
-            (ETA) of garbage trucks and trigger SMS alerts.
+            {t(
+              'GTTMS can use your location to estimate the time of arrival (ETA) of garbage trucks and trigger SMS alerts.',
+              'Maaaring gamitin ng GTTMS ang inyong lokasyon upang tantiyahin ang oras ng pagdating (ETA) ng mga trak ng basura at magpadala ng mga alerto sa SMS.'
+            )}
           </Text>
         </View>
 
         <Text style={[styles.sectionTitle, { color: textColor }]}>
-          Current Settings
+          {t('Current Settings', 'Kasalukuyang mga Setting')}
         </Text>
 
         <View style={[styles.locationCard, { backgroundColor: card }]}>
@@ -526,7 +589,7 @@ export function MyLocationScreen({
 
             <View style={{ flex: 1 }}>
               <Text style={[styles.cardLabel, { color: mutedColor }]}>
-                SAVED HOME ADDRESS
+                {t('SAVED HOME ADDRESS', 'NAKA-SAVE NA ADDRESS NG TAHANAN')}
               </Text>
 
               {loading ? (
@@ -536,7 +599,11 @@ export function MyLocationScreen({
                 />
               ) : (
                 <Text style={[styles.addressText, { color: textColor }]}>
-                  {savedAddress || 'No home location saved yet.'}
+                  {savedAddress ||
+                    t(
+                      'No home location saved yet.',
+                      'Wala pang naka-save na lokasyon ng tahanan.'
+                    )}
                 </Text>
               )}
             </View>
@@ -548,35 +615,20 @@ export function MyLocationScreen({
             disabled={loading}
           >
             <Text style={styles.refreshText}>
-              ↻  {loading ? 'Refreshing...' : 'Refresh Saved Location'}
+              ↻  {loading
+                ? t('Refreshing...', 'Nire-refresh...')
+                : t('Refresh Saved Location', 'I-refresh ang Naka-save na Lokasyon')}
             </Text>
           </TouchableOpacity>
         </View>
 
-        {/* OPEN SEPARATE PROFILE SETTINGS SCREEN */}
-        <TouchableOpacity
-          style={[styles.profileButton, { backgroundColor: card }]}
-          onPress={onOpenProfileSettings}
-          activeOpacity={0.8}
+        <Text
+          style={[
+            styles.sectionTitle,
+            { color: textColor, marginTop: 25 },
+          ]}
         >
-          <View style={styles.profileIcon}>
-            <Text style={styles.profileIconText}>👤</Text>
-          </View>
-
-          <View style={styles.optionTextWrap}>
-            <Text style={[styles.optionTitle, { color: textColor }]}>
-              Profile Settings
-            </Text>
-            <Text style={[styles.optionDescription, { color: mutedColor }]}>
-              Manage your name, username, password, and mobile number.
-            </Text>
-          </View>
-
-          <Text style={styles.chevron}>›</Text>
-        </TouchableOpacity>
-
-        <Text style={[styles.sectionTitle, { color: textColor, marginTop: 25 }]}>
-          Change Location Settings
+          {t('Change Location Settings', 'Baguhin ang mga Setting ng Lokasyon')}
         </Text>
 
         <TouchableOpacity
@@ -591,11 +643,14 @@ export function MyLocationScreen({
 
           <View style={styles.optionTextWrap}>
             <Text style={[styles.optionTitle, { color: textColor }]}>
-              Live Location
+              {t('Live Location', 'Kasalukuyang Lokasyon')}
             </Text>
 
             <Text style={[styles.optionDescription, { color: mutedColor }]}>
-              Use your phone's GPS to set your home location.
+              {t(
+                "Use your phone's GPS to set your home location.",
+                'Gamitin ang GPS ng inyong telepono upang itakda ang lokasyon ng inyong tahanan.'
+              )}
             </Text>
           </View>
 
@@ -614,13 +669,19 @@ export function MyLocationScreen({
 
           <View style={styles.optionTextWrap}>
             <Text style={[styles.optionTitle, { color: textColor }]}>
-              Pick a Location
+              {t('Pick a Location', 'Pumili ng Lokasyon')}
             </Text>
 
             <Text style={[styles.optionDescription, { color: mutedColor }]}>
               {pickerLocating
-                ? 'Getting your current location...'
-                : 'Manually select your home location on the map.'}
+                ? t(
+                    'Getting your current location...',
+                    'Kinukuha ang inyong kasalukuyang lokasyon...'
+                  )
+                : t(
+                    'Manually select your home location on the map.',
+                    'Manu-manong piliin ang lokasyon ng inyong tahanan sa mapa.'
+                  )}
             </Text>
           </View>
 
@@ -635,7 +696,7 @@ export function MyLocationScreen({
           <View style={styles.savingRow}>
             <ActivityIndicator color={GREEN} />
             <Text style={[styles.savingText, { color: mutedColor }]}>
-              Saving your location...
+              {t('Saving your location...', 'Sine-save ang inyong lokasyon...')}
             </Text>
           </View>
         )}
@@ -656,7 +717,9 @@ export function MyLocationScreen({
               <Text style={styles.pickerBackText}>‹</Text>
             </TouchableOpacity>
 
-            <Text style={styles.pickerTitle}>Pick a Location</Text>
+            <Text style={styles.pickerTitle}>
+              {t('Pick a Location', 'Pumili ng Lokasyon')}
+            </Text>
 
             <View style={{ width: 38 }} />
           </View>
@@ -669,7 +732,8 @@ export function MyLocationScreen({
                 source={{
                   html: buildPickerHtml(
                     pickerStartPoint.latitude,
-                    pickerStartPoint.longitude
+                    pickerStartPoint.longitude,
+                    isTagalog
                   ),
                 }}
                 onMessage={handlePickerMessage}
@@ -683,13 +747,20 @@ export function MyLocationScreen({
 
           <View style={styles.pickerFooter}>
             <Text style={styles.pickerHint}>
-              Move the map until the pin is positioned at your home.
+              {t(
+                'Move the map until the pin is positioned at your home.',
+                'Ilipat ang mapa hanggang maitapat ang pin sa inyong tahanan.'
+              )}
             </Text>
 
             <Text style={styles.pickerAddress}>
               {pickerLoading
-                ? 'Finding address...'
-                : selectedAddress || 'Select a point on the map.'}
+                ? t('Finding address...', 'Hinahanap ang address...')
+                : selectedAddress ||
+                  t(
+                    'Select a point on the map.',
+                    'Pumili ng punto sa mapa.'
+                  )}
             </Text>
 
             <TouchableOpacity
@@ -702,7 +773,9 @@ export function MyLocationScreen({
               disabled={!selectedAddress || pickerLoading || saving}
             >
               <Text style={styles.confirmButtonText}>
-                {saving ? 'Saving...' : 'Confirm Location'}
+                {saving
+                  ? t('Saving...', 'Sine-save...')
+                  : t('Confirm Location', 'Kumpirmahin ang Lokasyon')}
               </Text>
             </TouchableOpacity>
           </View>
@@ -726,13 +799,21 @@ const styles = StyleSheet.create({
     height: 42,
     justifyContent: 'center',
   },
-  backText: { fontSize: 38, lineHeight: 42 },
-  title: { fontSize: 19, fontWeight: '800' },
+  backText: {
+    fontSize: 38,
+    lineHeight: 42,
+  },
+  title: {
+    fontSize: 19,
+    fontWeight: '800',
+  },
   content: {
     paddingHorizontal: 20,
     paddingBottom: 35,
   },
-  blankArea: { height: 125 },
+  blankArea: {
+    height: 125,
+  },
   infoBox: {
     backgroundColor: '#E8F4EC',
     borderRadius: 14,
@@ -800,23 +881,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     textAlign: 'center',
   },
-  profileButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 15,
-    borderRadius: 15,
-    elevation: 2,
-  },
-  profileIcon: {
-    width: 45,
-    height: 45,
-    borderRadius: 13,
-    backgroundColor: '#E8F0FA',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 12,
-  },
-  profileIconText: { fontSize: 21 },
   optionCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -843,8 +907,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginRight: 12,
   },
-  optionEmoji: { fontSize: 21 },
-  optionTextWrap: { flex: 1 },
+  optionEmoji: {
+    fontSize: 21,
+  },
+  optionTextWrap: {
+    flex: 1,
+  },
   optionTitle: {
     fontSize: 14,
     fontWeight: '800',
@@ -866,7 +934,9 @@ const styles = StyleSheet.create({
     marginTop: 10,
     gap: 9,
   },
-  savingText: { fontSize: 12 },
+  savingText: {
+    fontSize: 12,
+  },
   pickerSafe: {
     flex: 1,
     backgroundColor: '#FFFFFF',
@@ -878,14 +948,21 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 14,
   },
-  pickerBack: { width: 38 },
-  pickerBackText: { fontSize: 36, color: DARK },
+  pickerBack: {
+    width: 38,
+  },
+  pickerBackText: {
+    fontSize: 36,
+    color: DARK,
+  },
   pickerTitle: {
     fontSize: 17,
     fontWeight: '800',
     color: DARK,
   },
-  mapContainer: { flex: 1 },
+  mapContainer: {
+    flex: 1,
+  },
   pickerFooter: {
     padding: 17,
     backgroundColor: '#FFFFFF',
@@ -910,7 +987,9 @@ const styles = StyleSheet.create({
     borderRadius: 13,
     alignItems: 'center',
   },
-  disabledButton: { opacity: 0.45 },
+  disabledButton: {
+    opacity: 0.45,
+  },
   confirmButtonText: {
     color: '#FFFFFF',
     fontSize: 14,

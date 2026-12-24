@@ -261,7 +261,61 @@ const MIN_JUMP_DISTANCE = 60;
 const ETA_REFRESH_INTERVAL = 30000;
 const EMPTY_PICKUP_SPOTS = [];
 
-function buildMapHtml(pickupSpots = [], language = 'English') {
+// Supabase/PostgREST returns PostGIS geography as GeoJSON in most setups.
+// Also accept WKT so the map remains compatible with an RPC/view returning text.
+function normalizeSavedRoutePath(path) {
+  if (!path) return [];
+
+  let geometry = path;
+
+  if (typeof geometry === 'string') {
+    const trimmed = geometry.trim();
+
+    try {
+      geometry = JSON.parse(trimmed);
+    } catch {
+      const wktMatch = trimmed.match(/LINESTRING\s*(?:Z\s*)?\((.+)\)/i);
+      if (!wktMatch) return [];
+
+      return wktMatch[1]
+        .split(',')
+        .map(pair => pair.trim().split(/\s+/).map(Number))
+        .filter(pair =>
+          pair.length >= 2 &&
+          Number.isFinite(pair[0]) &&
+          Number.isFinite(pair[1]) &&
+          Math.abs(pair[1]) <= 90 &&
+          Math.abs(pair[0]) <= 180
+        )
+        .map(([longitude, latitude]) => [latitude, longitude]);
+    }
+  }
+
+  if (geometry?.type === 'Feature') {
+    geometry = geometry.geometry;
+  }
+
+  if (geometry?.type !== 'LineString' || !Array.isArray(geometry.coordinates)) {
+    return [];
+  }
+
+  return geometry.coordinates
+    .filter(pair =>
+      Array.isArray(pair) &&
+      Number.isFinite(Number(pair[0])) &&
+      Number.isFinite(Number(pair[1])) &&
+      Math.abs(Number(pair[1])) <= 90 &&
+      Math.abs(Number(pair[0])) <= 180
+    )
+    .map(([longitude, latitude]) => [Number(latitude), Number(longitude)]);
+}
+
+function buildMapHtml(
+  pickupSpots = [],
+  language = 'English',
+  savedRouteCoordinates = [],
+  savedRouteColor = '#16A34A'
+) {
   const isTagalog = language === 'Tagalog';
 
   const pickupAddresses = {
@@ -407,6 +461,8 @@ html, body {
 
 <script>
 const stops = ${JSON.stringify(mapStops)};
+const savedRouteCoordinates = ${JSON.stringify(savedRouteCoordinates)};
+const savedRouteColor = ${JSON.stringify(savedRouteColor)};
 const isTagalog = ${JSON.stringify(isTagalog)};
 
 const mapText = {
@@ -423,12 +479,95 @@ let residentAnimationFrame = null;
 let truckMarker = null;
 
 let routeLayerGroup = null;
+let routeLineCasing = null;
 let routeLine = null;
 let routeBounds = null;
 let routeVisible = false;
 
 let truckPosition = null;
+let residentPosition = null;
 let hasFittedRoute = false;
+let truckConnectorLine = null;
+let lastConnectorRequestAt = 0;
+let lastConnectorRequestPosition = null;
+let connectorRequestInFlight = false;
+let pickupMarkerPane = null;
+
+function distanceBetweenCoordinates(a, b) {
+  if (!a || !b) return Infinity;
+  const toRadians = value => value * Math.PI / 180;
+  const lat1 = toRadians(a[0]);
+  const lat2 = toRadians(b[0]);
+  const deltaLat = toRadians(b[0] - a[0]);
+  const deltaLon = toRadians(b[1] - a[1]);
+  const h = Math.sin(deltaLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(deltaLon / 2) ** 2;
+  return 6371000 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+// Live road connection from the truck's current GPS to the first point
+// of the saved collection route. Requests are throttled to avoid excessive
+// calls to the public OSRM demo service while GPS updates every five seconds.
+async function updateTruckToRouteConnector() {
+  if (!map || !truckPosition || !savedRouteCoordinates.length || connectorRequestInFlight) return;
+
+  const now = Date.now();
+  const currentPosition = [truckPosition.latitude, truckPosition.longitude];
+  const movedMeters = distanceBetweenCoordinates(lastConnectorRequestPosition, currentPosition);
+
+  if (lastConnectorRequestAt && now - lastConnectorRequestAt < 15000) return;
+  if (lastConnectorRequestPosition && movedMeters < 25) return;
+
+  const firstRoutePoint = savedRouteCoordinates[0];
+  if (!Array.isArray(firstRoutePoint) || firstRoutePoint.length < 2) return;
+
+  lastConnectorRequestAt = now;
+  lastConnectorRequestPosition = currentPosition;
+  connectorRequestInFlight = true;
+
+  const start = currentPosition[1] + ',' + currentPosition[0];
+  const end = firstRoutePoint[1] + ',' + firstRoutePoint[0];
+  const url = 'https://router.project-osrm.org/route/v1/driving/' + start + ';' + end + '?overview=full&geometries=geojson&steps=false';
+
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('OSRM HTTP ' + response.status);
+    const result = await response.json();
+    const coordinates = result?.routes?.[0]?.geometry?.coordinates;
+    if (!Array.isArray(coordinates) || coordinates.length < 2) throw new Error('No road geometry returned');
+
+    const latestPosition = [truckPosition.latitude, truckPosition.longitude];
+    if (distanceBetweenCoordinates(currentPosition, latestPosition) > 250) {
+      sendMessage('TRUCK CONNECTOR UPDATE SKIPPED - GPS MOVED');
+      return;
+    }
+
+    const leafletCoordinates = coordinates
+      .filter(point => Array.isArray(point) && Number.isFinite(Number(point[0])) && Number.isFinite(Number(point[1])))
+      .map(([longitude, latitude]) => [Number(latitude), Number(longitude)]);
+    if (leafletCoordinates.length < 2) throw new Error('Invalid road coordinates');
+
+    if (!truckConnectorLine) {
+      truckConnectorLine = L.polyline(leafletCoordinates, {
+        pane: 'overlayPane',
+        color: '#15803D',
+        weight: 7,
+        opacity: 1,
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false
+      }).addTo(routeLayerGroup);
+    } else {
+      truckConnectorLine.setLatLngs(leafletCoordinates);
+    }
+
+    sendMessage('LIVE OSRM TRUCK CONNECTOR UPDATED - ' + leafletCoordinates.length + ' ROAD POINTS');
+  } catch (error) {
+    sendMessage('LIVE OSRM TRUCK CONNECTOR ERROR: ' + error.message);
+  } finally {
+    connectorRequestInFlight = false;
+  }
+}
 
 // Get the bounds using the truck's current location
 // followed by all pickup spots in collection order.
@@ -441,6 +580,10 @@ function getRouteBounds() {
       truckPosition.longitude
     ]);
   }
+
+  savedRouteCoordinates.forEach(point => {
+    coordinates.push(point);
+  });
 
   stops.forEach(stop => {
     if (
@@ -461,35 +604,51 @@ function getRouteBounds() {
   return L.latLngBounds(coordinates);
 }
 
-// Draw the route from the truck to pickup points.
-// The first coordinate is always the truck's latest GPS position.
+
+// Restrict map panning to the useful area: all pickup spots and saved route
+// geometry, plus the latest live GPS location. This works for both roles.
+// The bounds expand when a resident or driver is far from the collection area.
+function updateMapMovementBounds() {
+  if (!map) return;
+
+  const coordinates = [];
+  stops.forEach(stop => {
+    if (Number.isFinite(stop.latitude) && Number.isFinite(stop.longitude)) {
+      coordinates.push([stop.latitude, stop.longitude]);
+    }
+  });
+
+  savedRouteCoordinates.forEach(point => {
+    if (Array.isArray(point) && point.length >= 2) {
+      coordinates.push([Number(point[0]), Number(point[1])]);
+    }
+  });
+
+  if (truckPosition) coordinates.push([truckPosition.latitude, truckPosition.longitude]);
+  if (residentPosition) coordinates.push([residentPosition.latitude, residentPosition.longitude]);
+
+  const validCoordinates = coordinates.filter(point =>
+    Number.isFinite(point[0]) && Number.isFinite(point[1]) &&
+    Math.abs(point[0]) <= 90 && Math.abs(point[1]) <= 180
+  );
+  if (!validCoordinates.length) return;
+
+  const bounds = L.latLngBounds(validCoordinates);
+  if (!bounds.isValid()) return;
+
+  // Keep the movable area tight around the pickup route and latest live GPS.
+  // The zoom floor below prevents zooming out to a country-wide view.
+  map.setMaxBounds(bounds.pad(0.08));
+  sendMessage('MAP MOVEMENT LIMITS UPDATED - TIGHT PICKUP AREA AND LIVE GPS');
+}
+
+// Keep the official OSRM road geometry from Supabase unchanged.
+// Live truck GPS affects the marker and map bounds, never the saved route.
 function updateRouteLine() {
-  if (!routeLine || !truckPosition) return;
-
-  const completeRoute = [
-    [
-      truckPosition.latitude,
-      truckPosition.longitude
-    ],
-    ...stops
-      .filter(stop =>
-        Number.isFinite(stop.latitude) &&
-        Number.isFinite(stop.longitude) &&
-        Math.abs(stop.latitude) <= 90 &&
-        Math.abs(stop.longitude) <= 180
-      )
-      .map(stop => [
-        stop.latitude,
-        stop.longitude
-      ])
-  ];
-
-  routeLine.setLatLngs(completeRoute);
+  if (!routeLine) return;
 
   routeBounds = getRouteBounds();
 
-  // Fit the map once when the truck first becomes available.
-  // Do not repeatedly move the map every time GPS updates.
   if (
     routeVisible &&
     !hasFittedRoute &&
@@ -503,8 +662,7 @@ function updateRouteLine() {
     });
 
     hasFittedRoute = true;
-
-    sendMessage('ROUTE FITTED - TRUCK TO PICKUP SPOTS');
+    sendMessage('SAVED OSRM ROUTE FITTED WITH LIVE TRUCK POSITION');
   }
 }
 
@@ -585,6 +743,8 @@ window.updateResidentLocation = function(
     ) return;
 
     const target = L.latLng(latitude, longitude);
+    residentPosition = { latitude, longitude };
+    updateMapMovementBounds();
 
     if (!residentMarker) {
       residentMarker = L.circleMarker(target, {
@@ -663,15 +823,16 @@ window.updateResidentLocation = function(
 };
 
 // DRIVER AND RESIDENT TRUCK MARKER
-// The route line is redrawn whenever the truck GPS position changes.
-// The route begins at the truck and continues through the pickup spots.
+// Live GPS updates the truck marker and map bounds.
+// The official OSRM route remains the saved Supabase geometry.
 
 window.updateTruckLocation = function(
   latitude,
   longitude,
   bearing,
   truckLabel,
-  shouldCenter
+  shouldCenter,
+  shouldUpdateConnector = false
 ) {
   try {
     if (!map) return;
@@ -694,6 +855,7 @@ window.updateTruckLocation = function(
       latitude,
       longitude
     };
+    updateMapMovementBounds();
 
     const icon = L.divIcon({
       className: 'truck-marker-icon',
@@ -736,8 +898,12 @@ window.updateTruckLocation = function(
       truckMarker.setPopupContent(popup);
     }
 
-    // Redraw the route starting from the truck's latest GPS.
+    // Keep the saved collection route fixed and draw a separate live
+    // OSRM road connection from the truck to its first point.
     updateRouteLine();
+    if (shouldUpdateConnector) {
+      updateTruckToRouteConnector();
+    }
 
     // When the driver's first GPS arrives, show the complete route
     // instead of zooming in so closely that the pickup spots disappear.
@@ -762,10 +928,22 @@ window.clearTruckLocation = function() {
 
     truckPosition = null;
     hasFittedRoute = false;
+    updateMapMovementBounds();
+    lastConnectorRequestAt = 0;
+    lastConnectorRequestPosition = null;
+    if (truckConnectorLine && routeLayerGroup) {
+      routeLayerGroup.removeLayer(truckConnectorLine);
+      truckConnectorLine = null;
+    }
+
+    // Keep the saved OSRM route visible even when the live truck marker clears.
+    if (routeLineCasing) {
+      routeLineCasing.setLatLngs(savedRouteCoordinates);
+      }
 
     if (routeLine) {
-      routeLine.setLatLngs([]);
-    }
+      routeLine.setLatLngs(savedRouteCoordinates);
+      }
 
     routeBounds = getRouteBounds();
 
@@ -800,8 +978,17 @@ function initializeMap() {
 
     map = L.map(mapElement, {
       zoomControl: true,
-      attributionControl: false
+      attributionControl: false,
+      minZoom: 12,
+      maxZoom: 19,
+      maxBoundsViscosity: 1,
+      worldCopyJump: false
     });
+
+    // Do not let users zoom out to a Philippines-wide or world-wide view.
+    map.setMinZoom(12);
+    map.setMaxZoom(19);
+    sendMessage('MAP ZOOM RESTRICTED - MIN ZOOM 12, MAX ZOOM 19');
 
     const tileLayer = L.tileLayer(
       'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
@@ -825,16 +1012,41 @@ function initializeMap() {
     routeBounds = null;
     routeVisible = false;
     truckPosition = null;
+    residentPosition = null;
     hasFittedRoute = false;
+    truckConnectorLine = null;
+    lastConnectorRequestAt = 0;
+    lastConnectorRequestPosition = null;
+    connectorRequestInFlight = false;
 
-    // Create an initially empty route line.
-    // It will be populated when the truck's live GPS arrives.
-    routeLine = L.polyline([], {
-      color: '#1769AA',
-      weight: 5,
-      opacity: 0.95,
+    // Put pickup circles in a dedicated pane above every route line.
+    pickupMarkerPane = map.createPane('pickupMarkerPane');
+    pickupMarkerPane.style.zIndex = 650;
+    pickupMarkerPane.style.pointerEvents = 'auto';
+
+    // Draw the approved OSRM road geometry saved in Supabase.
+    // Use a white casing plus a strong green center stroke so the route
+    // remains visible over busy OSM tiles and around orange pickup markers.
+    // Both layers stay inside routeLayerGroup so resident route visibility
+    // continues to work exactly as before.
+    routeLineCasing = L.polyline(savedRouteCoordinates, {
+      pane: 'overlayPane',
+      color: '#FFFFFF',
+      weight: 12,
+      opacity: 1,
       lineCap: 'round',
-      lineJoin: 'round'
+      lineJoin: 'round',
+      interactive: false
+    }).addTo(routeLayerGroup);
+
+    routeLine = L.polyline(savedRouteCoordinates, {
+      pane: 'overlayPane',
+      color: savedRouteColor || '#16A34A',
+      weight: 7,
+      opacity: 1,
+      lineCap: 'round',
+      lineJoin: 'round',
+      interactive: false
     }).addTo(routeLayerGroup);
 
     if (validStops.length === 0) {
@@ -846,6 +1058,7 @@ function initializeMap() {
         const marker = L.circleMarker(
           [stop.latitude, stop.longitude],
           {
+            pane: 'pickupMarkerPane',
             radius: 9,
             color: '#FFFFFF',
             weight: 3,
@@ -868,6 +1081,8 @@ function initializeMap() {
         marker.bindPopup(popup);
       });
 
+      // Pickup markers remain above the route lines via pickupMarkerPane.
+
       // Initially frame the pickup spots.
       // Once truck GPS arrives, the route bounds will include the truck.
       const coordinates = validStops.map(stop => [
@@ -880,6 +1095,26 @@ function initializeMap() {
       map.setView(routeBounds.getCenter(), 14);
 
       sendMessage('PICKUP SPOTS SORTED BY COLLECTION ORDER');
+    }
+
+    routeBounds = getRouteBounds();
+    if (routeBounds && routeBounds.isValid()) {
+      map.fitBounds(routeBounds, {
+        padding: [45, 45],
+        maxZoom: 17,
+        animate: false
+      });
+    }
+    updateMapMovementBounds();
+
+    if (savedRouteCoordinates.length > 0) {
+      sendMessage(
+        'SAVED OSRM ROUTE LOADED - ' +
+        savedRouteCoordinates.length +
+        ' ROAD POINTS'
+      );
+    } else {
+      sendMessage('NO SAVED OSRM ROUTE GEOMETRY FOUND');
     }
 
     setTimeout(function() {
@@ -914,9 +1149,10 @@ function initializeMap() {
 export function MapScreen({
   state,
   language = 'English',
+  onOpenMyLocation,
   onToggleSheet,
   onStartRoute,
-  onMarkCollected,
+  onToggleCollectionPause,
 }) {
   const isTagalog = language === 'Tagalog';
 
@@ -936,7 +1172,7 @@ export function MapScreen({
   const [loadingRoute, setLoadingRoute] = useState(true);
   const [routeError, setRouteError] = useState('');
 
-  const [showResidentRoute, setShowResidentRoute] = useState(false);
+  const [showResidentRoute, setShowResidentRoute] = useState(true);
 
   const webViewRef = useRef(null);
   const locationWatcherRef = useRef(null);
@@ -964,6 +1200,13 @@ export function MapScreen({
   const [recenterToken, setRecenterToken] = useState(0);
 
   const [liveTruck, setLiveTruck] = useState(null);
+
+  const isDriver = state.userRole === USER_ROLES.DRIVER;
+  const isResident = state.userRole === USER_ROLES.RESIDENT;
+
+  // Resident tracking is automatic: live GPS status updates as soon as the
+  // assigned driver starts broadcasting. No manual tracking toggle.
+  const isTruckTrackingEnabled = isResident && Boolean(liveTruck);
   // Keep the last successful truck location during temporary empty API polls.
   const liveTruckRef = useRef(null);
 
@@ -976,9 +1219,6 @@ export function MapScreen({
   const [etaStatus, setEtaStatus] = useState(
     tr('Loading saved home address...', 'Nilo-load ang naka-save na address...')
   );
-
-  const isDriver = state.userRole === USER_ROLES.DRIVER;
-  const isResident = state.userRole === USER_ROLES.RESIDENT;
 
   // LOAD ROUTE DATA
 
@@ -1003,6 +1243,10 @@ export function MapScreen({
 
           console.log('GTTMS MAP DATABASE DATA:', result.data);
           console.log('GTTMS MAP PICKUP SPOTS:', result.data.pickupSpots);
+          console.log(
+            'GTTMS SAVED OSRM ROUTE:',
+            result.data.route?.path_geojson
+          );
         }
       } catch (error) {
         console.log('GTTMS MAP DATABASE ERROR:', error);
@@ -1516,6 +1760,15 @@ export function MapScreen({
   const schedules = routeData?.schedules || [];
 
   const routeName = route?.route_name || 'Route A';
+  // Prefer the GeoJSON returned by get_route_path_geojson RPC.
+  // Keep the original route.path as a compatibility fallback.
+  const savedRouteGeometry = route?.path_geojson || route?.path || null;
+
+  const savedRouteCoordinates = useMemo(
+    () => normalizeSavedRoutePath(savedRouteGeometry),
+    [savedRouteGeometry]
+  );
+  const savedRouteColor = route?.route_color || '#16A34A';
 
   const truckName = truck
     ? `Truck ${truck.truck_id}`
@@ -1570,7 +1823,8 @@ export function MapScreen({
           ${longitude},
           ${bearing},
           ${JSON.stringify(truckLabel)},
-          ${shouldCenter}
+          ${shouldCenter},
+          true
         );
       }
       true;
@@ -1846,7 +2100,7 @@ export function MapScreen({
   useEffect(() => {
     if (!mapReady || !isResident) return;
 
-    if (!liveTruck) {
+    if (!isTruckTrackingEnabled || !liveTruck) {
       webViewRef.current?.injectJavaScript(`
         if (window.clearTruckLocation) {
           window.clearTruckLocation();
@@ -1878,14 +2132,16 @@ export function MapScreen({
           ${latitude},
           ${longitude},
           ${Number.isFinite(bearing) ? bearing : 0},
-          ${JSON.stringify(truckLabel)}
+          ${JSON.stringify(truckLabel)},
+          false,
+          true
         );
       }
       true;
     `;
 
     webViewRef.current?.injectJavaScript(javascript);
-  }, [mapReady, isResident, liveTruck, isTagalog]);
+  }, [mapReady, isResident, isTruckTrackingEnabled, liveTruck, isTagalog]);
 
   // ROUTE VISIBILITY
   // Drivers always see the route. Residents control it using SHOW/HIDE ROUTE.
@@ -1909,6 +2165,7 @@ export function MapScreen({
   const handleToggleResidentRoute = () => {
     setShowResidentRoute(value => !value);
   };
+
 
   // THEME
 
@@ -1953,6 +2210,40 @@ export function MapScreen({
     ? `${formatTime(activeSchedule.start_time)} - ${formatTime(activeSchedule.end_time)}`
     : tr('No collection time', 'Walang oras ng koleksyon');
 
+  const nearestPickupPoint = useMemo(() => {
+    if (!liveTruck) return null;
+
+    const truckLat = Number(liveTruck.latitude);
+    const truckLng = Number(liveTruck.longitude);
+    if (!Number.isFinite(truckLat) || !Number.isFinite(truckLng)) return null;
+
+    let nearest = null;
+    let nearestDistance = Infinity;
+
+    validPickupSpots.forEach((spot, index) => {
+      const lat = Number(spot.latitude);
+      const lng = Number(spot.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+      const toRadians = value => value * Math.PI / 180;
+      const dLat = toRadians(lat - truckLat);
+      const dLng = toRadians(lng - truckLng);
+      const a =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRadians(truckLat)) *
+        Math.cos(toRadians(lat)) *
+        Math.sin(dLng / 2) ** 2;
+      const distance = 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearest = { code: getStopCode(index), distance };
+      }
+    });
+
+    return nearest;
+  }, [liveTruck?.latitude, liveTruck?.longitude, validPickupSpots]);
+
   // DRIVER STOP PROGRESS
 
   const totalStops = validPickupSpots.length;
@@ -1986,8 +2277,13 @@ export function MapScreen({
     : 0;
 
   const mapHtml = useMemo(
-    () => buildMapHtml(validPickupSpots, language),
-    [validPickupSpots, language]
+    () => buildMapHtml(
+      validPickupSpots,
+      language,
+      savedRouteCoordinates,
+      savedRouteColor
+    ),
+    [validPickupSpots, language, savedRouteCoordinates, savedRouteColor]
   );
   const mapSource = useMemo(() => ({ html: mapHtml }), [mapHtml]);
 
@@ -2089,7 +2385,7 @@ export function MapScreen({
         <TouchableOpacity
           style={styles.myLocationButton}
           activeOpacity={0.85}
-          onPress={handleRecenterResident}
+          onPress={() => onOpenMyLocation?.()}
         >
           <View style={styles.myLocationDot} />
 
@@ -2285,8 +2581,10 @@ export function MapScreen({
 
                   <View style={styles.driverBtnRow}>
                     <GttmsPrimaryButton
-                      text={tr('Mark As Collected', 'Markahang Nakolekta')}
-                      onPress={onMarkCollected}
+                      text={state.isCollectionPaused
+                        ? tr('Resume Collection', 'Ipagpatuloy ang Koleksyon')
+                        : tr('Pause the Collection', 'I-pause ang Koleksyon')}
+                      onPress={onToggleCollectionPause}
                       style={styles.flex12}
                     />
 
@@ -2298,6 +2596,15 @@ export function MapScreen({
                     />
                   </View>
 
+                  {state.isCollectionPaused ? (
+                    <Text style={[styles.footerNote, { color: COLORS.warning || '#D97706' }]}>
+                      {tr(
+                        'Collection paused. Resume when the truck is ready to continue.',
+                        'Naka-pause ang koleksyon. Ipagpatuloy kapag handa nang magpatuloy ang trak.'
+                      )}
+                    </Text>
+                  ) : null}
+
                   <Text style={[styles.footerNote, { color: slateLabel }]}>
                     {issueNote}
                   </Text>
@@ -2306,17 +2613,16 @@ export function MapScreen({
 
             ) : (
 
-              <View>
+              <View style={styles.residentTrackerPanel}>
                 <View style={styles.residentHeader}>
                   <View style={styles.residentTruckIcon}>
-                    <Text style={styles.residentTruckIconText}>🚛</Text>
+                    <Text style={styles.residentTruckIconText}>🚚</Text>
                   </View>
 
                   <View style={styles.residentTruckInfo}>
                     <Text style={[styles.residentTruckName, { color: textPrimary }]}>
                       {truckName}
                     </Text>
-
                     <Text style={[styles.residentPlate, { color: slateLabel }]}>
                       {truckPlate}
                     </Text>
@@ -2328,17 +2634,18 @@ export function MapScreen({
                       showResidentRoute && styles.routeBadgeActive,
                     ]}
                     onPress={handleToggleResidentRoute}
-                    activeOpacity={0.8}
+                    activeOpacity={0.82}
                     accessibilityRole="button"
                     accessibilityLabel={
                       showResidentRoute
-                        ? tr('Hide route', 'Itago ang ruta')
-                        : tr('Show route', 'Ipakita ang ruta')
+                        ? tr('Hide West Bank Road route', 'Itago ang ruta ng West Bank Road')
+                        : tr('Show West Bank Road route', 'Ipakita ang ruta ng West Bank Road')
                     }
                   >
-                    <Text style={styles.routeBadgeText}>{routeName}</Text>
-
-                    <Text style={styles.routeBadgeHint}>
+                    <Text style={styles.routeBadgeText} numberOfLines={1}>
+                      {routeName}
+                    </Text>
+                    <Text style={styles.routeBadgeHint} numberOfLines={1}>
                       {showResidentRoute
                         ? tr('HIDE ROUTE', 'ITAGO ANG RUTA')
                         : tr('SHOW ROUTE', 'IPAKITA ANG RUTA')}
@@ -2346,90 +2653,30 @@ export function MapScreen({
                   </TouchableOpacity>
                 </View>
 
-                <View style={styles.divider} />
+                <View style={styles.residentCardDivider} />
 
                 <Text style={[styles.residentSectionLabel, { color: slateLabel }]}>
-                  {tr('LIVE TRUCK STATUS', 'LIVE NA STATUS NG TRAK')}
+                  {tr('LIVE TRUCK STATUS', 'KATAYUAN NG TRAK') }
                 </Text>
-
                 <Text
                   style={[
-                    styles.residentScheduleTime,
+                    styles.residentLiveStatus,
                     { color: liveTruck ? COLORS.onlineGreen : slateLabel },
                   ]}
                 >
-                  {truckLocationStatus}
+                  {liveTruck
+                    ? tr('Truck location is live.', 'Live ang lokasyon ng trak.')
+                    : tr('Waiting for truck GPS...', 'Naghihintay ng GPS ng trak...')}
                 </Text>
 
-                <View style={styles.etaContainer}>
-                  <View style={styles.etaTopRow}>
-                    <Text style={[styles.etaLabel, { color: slateLabel }]}>
-                      {tr('ESTIMATED ARRIVAL AT YOUR HOME', 'TANTIYANG PAGDATING SA IYONG BAHAY')}
-                    </Text>
-
-                    <View style={styles.etaLiveBadge}>
-                      <View
-                        style={[
-                          styles.etaLiveDot,
-                          {
-                            backgroundColor: etaInfo
-                              ? COLORS.onlineGreen
-                              : COLORS.lightPlaceholder,
-                          },
-                        ]}
-                      />
-                      <Text style={styles.etaLiveText}>
-                        {etaInfo
-                          ? tr('ESTIMATE', 'TANTIYA')
-                          : tr('PENDING', 'NAGHIHINTAY')}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {etaInfo ? (
-                    <>
-                      <Text style={styles.etaBig}>
-                        {formatEta(etaInfo.duration, language)}
-                      </Text>
-
-                      <View style={styles.etaDistanceRow}>
-                        <Text style={[styles.etaDistanceText, { color: slateLabel }]}>
-                          {tr('Road distance:', 'Layo sa kalsada:')} {formatDistance(etaInfo.distance)}
-                        </Text>
-                      </View>
-
-                      {homeDestination?.address ? (
-                        <Text
-                          style={[styles.etaDestination, { color: slateLabel }]}
-                          numberOfLines={2}
-                        >
-                          {tr('To:', 'Papunta sa:')} {homeDestination.address}
-                        </Text>
-                      ) : null}
-                    </>
-                  ) : (
-                    <Text style={[styles.etaStatusText, { color: slateLabel }]}>
-                      {etaStatus}
-                    </Text>
-                  )}
-
-                  {etaInfo ? (
-                    <Text style={[styles.etaUpdatedText, { color: slateLabel }]}>
-                      {tr('Updates approximately every 30 seconds', 'Ina-update humigit-kumulang bawat 30 segundo')}
-                    </Text>
-                  ) : null}
-                </View>
-
-                <View style={styles.divider} />
+                <View style={styles.residentCardDivider} />
 
                 <Text style={[styles.residentSectionLabel, { color: slateLabel }]}>
                   {tr('NEXT COLLECTION', 'SUSUNOD NA KOLEKSYON')}
                 </Text>
-
                 <Text style={[styles.residentScheduleDate, { color: textPrimary }]}>
                   {scheduleDate}
                 </Text>
-
                 <Text style={[styles.residentScheduleTime, { color: COLORS.brandBlue }]}>
                   {scheduleTime}
                 </Text>
@@ -2438,11 +2685,27 @@ export function MapScreen({
                   <Text style={[styles.residentWasteLabel, { color: slateLabel }]}>
                     {tr('WASTE TYPE', 'URI NG BASURA')}
                   </Text>
-
                   <Text style={[styles.residentWasteType, { color: textPrimary }]}>
-                    {activeSchedule?.waste_type || tr('Not specified', 'Hindi tinukoy')}
+                    {activeSchedule?.waste_type || tr('General Waste', 'Karaniwang Basura')}
                   </Text>
                 </View>
+
+                {liveTruck ? (
+                  <View style={styles.residentLiveDetails}>
+                    <Text style={[styles.residentLiveDetailText, { color: textPrimary }]}>
+                      {etaInfo
+                        ? `${formatEta(etaInfo.duration, language)}${tr(' ETA', ' bago dumating')}`
+                        : etaStatus}
+                    </Text>
+                    <Text style={[styles.residentLiveDetailText, { color: textPrimary }]} numberOfLines={1}>
+                      {etaInfo
+                        ? `${formatDistance(etaInfo.distance)} ${tr('away', 'ang layo')}`
+                        : nearestPickupPoint
+                          ? `${tr('Nearest pickup:', 'Pinakamalapit:')} ${nearestPickupPoint.code}`
+                          : ''}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
             )}
           </View>
@@ -2813,6 +3076,165 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 
+  residentTrackerPanel: {
+    width: '100%',
+    paddingHorizontal: 2,
+    paddingBottom: 2,
+  },
+
+  residentCardDivider: {
+    height: 1,
+    width: '100%',
+    backgroundColor: COLORS.borderGrey,
+    marginVertical: 9,
+  },
+
+  residentLiveStatus: {
+    fontSize: 13,
+    fontWeight: '900',
+    marginTop: 1,
+  },
+
+  residentLiveDetails: {
+    borderTopWidth: 1,
+    borderTopColor: COLORS.borderGrey,
+    marginTop: 8,
+    paddingTop: 7,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+
+  residentLiveDetailText: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+
+  residentScheduleHeading: {
+    color: COLORS.brandBlue,
+    fontSize: 17,
+    fontWeight: '900',
+    letterSpacing: 0.3,
+    textAlign: 'center',
+    marginTop: 2,
+    marginBottom: 14,
+  },
+
+  residentScheduleMainRow: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+
+  residentScheduleDateLarge: {
+    flex: 1,
+    color: COLORS.brandBlue,
+    fontSize: 22,
+    lineHeight: 27,
+    fontWeight: '900',
+    textAlign: 'center',
+  },
+
+  residentScheduleTimeLarge: {
+    flex: 1,
+    color: COLORS.brandBlue,
+    fontSize: 19,
+    lineHeight: 24,
+    fontWeight: '900',
+    textAlign: 'center',
+  },
+
+  residentWasteTypeLarge: {
+    color: COLORS.brandBlue,
+    fontSize: 27,
+    fontWeight: '900',
+    textAlign: 'center',
+    marginTop: 12,
+    marginBottom: 4,
+  },
+
+  trackerWaitingText: {
+    color: COLORS.slateLabel,
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'center',
+    marginTop: 10,
+  },
+
+  residentTrackingHeader: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    marginTop: 2,
+  },
+
+  residentTruckNameLarge: {
+    color: COLORS.brandBlue,
+    fontSize: 28,
+    fontWeight: '900',
+    textAlign: 'center',
+  },
+
+  trackingLiveBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(22, 163, 74, 0.10)',
+    borderRadius: 20,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+  },
+
+  trackingLiveText: {
+    color: COLORS.onlineGreen,
+    fontSize: 10,
+    fontWeight: '900',
+  },
+
+  trackingEtaLabel: {
+    color: COLORS.slateLabel,
+    fontSize: 14,
+    fontWeight: '800',
+    textAlign: 'center',
+    marginTop: 12,
+  },
+
+  trackingEtaValue: {
+    color: '#111827',
+    fontSize: 27,
+    fontWeight: '900',
+    textAlign: 'center',
+    marginTop: 5,
+  },
+
+  trackingDetailsRow: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 13,
+    gap: 10,
+  },
+
+  trackingDetailText: {
+    flexShrink: 1,
+    color: '#111827',
+    fontSize: 13,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+
+  trackingVerticalDivider: {
+    width: 1,
+    height: 22,
+    backgroundColor: COLORS.borderGrey,
+  },
+
   residentHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2855,7 +3277,8 @@ const styles = StyleSheet.create({
     borderRadius: 7,
     alignItems: 'center',
     justifyContent: 'center',
-    minWidth: 90,
+    minWidth: 112,
+    maxWidth: 132,
   },
 
   routeBadgeActive: {

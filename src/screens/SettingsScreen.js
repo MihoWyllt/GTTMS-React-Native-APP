@@ -4,7 +4,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -19,6 +18,7 @@ export function SettingsScreen({
   onSelectLanguage,
   onEditName,
   onEditLocation,
+  onOpenProfileSettings,
   onTogglePush,
   onToggleSms,
   onSelectAlertLead,
@@ -31,10 +31,13 @@ export function SettingsScreen({
   onSignUpFromGuest,
   onLogoutClick,
 }) {
-  const [showEditModal, setShowEditModal] = useState(false);
-  const [editedName, setEditedName] = useState(state.displayName);
   const [showAlertModal, setShowAlertModal] = useState(false);
   const [showLanguageModal, setShowLanguageModal] = useState(false);
+
+  const isTagalog = language === 'Tagalog';
+
+  const t = (english, tagalog) =>
+    isTagalog ? tagalog : english;
 
   const isGuest = state.userRole === USER_ROLES.GUEST;
   const isDriver = state.userRole === USER_ROLES.DRIVER;
@@ -43,22 +46,38 @@ export function SettingsScreen({
 
   const bg = darkMode ? COLORS.darkBg : COLORS.lightBg;
   const cardBg = darkMode ? COLORS.darkCard : COLORS.lightCard;
-  const textPrimary = darkMode ? COLORS.darkTextPrimary : COLORS.lightTextPrimary;
-  const textSub = darkMode ? COLORS.darkTextSecondary : COLORS.lightTextSecondary;
-  const slateLabel = darkMode ? COLORS.darkTextSecondary : COLORS.slateLabel;
+  const textPrimary = darkMode
+    ? COLORS.darkTextPrimary
+    : COLORS.lightTextPrimary;
+  const textSub = darkMode
+    ? COLORS.darkTextSecondary
+    : COLORS.lightTextSecondary;
+  const slateLabel = darkMode
+    ? COLORS.darkTextSecondary
+    : COLORS.slateLabel;
 
-  const logoutColor = isGuest ? COLORS.inactiveGrey : COLORS.logoutRed;
+  const logoutColor = isGuest
+    ? COLORS.inactiveGrey
+    : COLORS.logoutRed;
 
-  const handleProfileEdit = () => {
-    if (isGuest) return;
+  const translatedSubtitle = (() => {
+    if (!isTagalog) return state.subtitle;
 
-    if (isResident) {
-      onEditLocation?.();
-      return;
-    }
+    if (isResident) return 'Rehistradong Residente';
+    if (isDriver) return 'Driver ng Koleksyon';
+    if (isGuest) return 'Bisita';
 
-    setEditedName(state.displayName);
-    setShowEditModal(true);
+    return state.subtitle;
+  })();
+
+  const translateAlertOption = (option) => {
+    if (!isTagalog) return option;
+
+    return option
+      .replace(/Pick-up Point Early/gi, 'Bago ang pick-up point')
+      .replace(/Pick-up Point/gi, 'Punto ng Koleksyon')
+      .replace(/Early/gi, 'Maaga')
+      .replace(/Before/gi, 'Bago');
   };
 
   return (
@@ -66,7 +85,9 @@ export function SettingsScreen({
       style={[styles.root, { backgroundColor: bg }]}
       contentContainerStyle={styles.content}
     >
-      <Text style={[styles.pageTitle, { color: textPrimary }]}>Settings</Text>
+      <Text style={[styles.pageTitle, { color: textPrimary }]}>
+        {t('Settings', 'Mga Setting')}
+      </Text>
 
       {/* Profile Card */}
       <View style={[styles.profileCard, { backgroundColor: cardBg }]}>
@@ -78,32 +99,43 @@ export function SettingsScreen({
           <Text style={[styles.profileName, { color: textPrimary }]}>
             {state.displayName}
           </Text>
+
           <Text style={[styles.profileSub, { color: textSub }]}>
-            {state.subtitle}
+            {translatedSubtitle}
           </Text>
         </View>
 
         <TouchableOpacity
           disabled={isGuest}
-          onPress={handleProfileEdit}
+          onPress={onOpenProfileSettings}
           style={[
             styles.editBtn,
-            { backgroundColor: isGuest ? COLORS.inactiveGrey : COLORS.brandBlue },
+            {
+              backgroundColor: isGuest
+                ? COLORS.inactiveGrey
+                : COLORS.brandBlue,
+            },
           ]}
+          activeOpacity={0.8}
         >
-          <Text style={styles.editBtnText}>Edit</Text>
+          <Text style={styles.editBtnText}>
+            {t('Edit', 'I-edit')}
+          </Text>
         </TouchableOpacity>
       </View>
 
       {isDriver ? (
         <View>
           <Text style={[styles.sectionLabel, { color: slateLabel }]}>
-            LOCATION SHARING
+            {t('LOCATION SHARING', 'PAGBABAHAGI NG LOKASYON')}
           </Text>
 
           <View style={[styles.sectionCard, { backgroundColor: cardBg }]}>
             <ToggleRow
-              title="Share Location During Collection"
+              title={t(
+                'Share Location During Collection',
+                'Ibahagi ang Lokasyon Habang Nangongolekta'
+              )}
               checked={state.shareLocationDuringCollection}
               onValueChange={onToggleShareLocation}
               textColor={textPrimary}
@@ -112,7 +144,10 @@ export function SettingsScreen({
             <View style={styles.innerDivider} />
 
             <ToggleRow
-              title="Keep Screen on During Collection"
+              title={t(
+                'Keep Screen on During Collection',
+                'Panatilihing Naka-on ang Screen Habang Nangongolekta'
+              )}
               checked={state.keepScreenOnDuringCollection}
               onValueChange={onToggleKeepScreenOn}
               textColor={textPrimary}
@@ -120,12 +155,15 @@ export function SettingsScreen({
           </View>
 
           <Text style={[styles.sectionLabel, { color: slateLabel }]}>
-            NAVIGATION AND ALERTS
+            {t('NAVIGATION AND ALERTS', 'NAVIGASYON AT MGA ALERT')}
           </Text>
 
           <View style={[styles.sectionCard, { backgroundColor: cardBg }]}>
             <ToggleRow
-              title="TTS Prompt on Next Stop"
+              title={t(
+                'TTS Prompt on Next Stop',
+                'Voice Prompt sa Susunod na Hinto'
+              )}
               checked={state.ttsPromptOnNextStop}
               onValueChange={onToggleTts}
               textColor={textPrimary}
@@ -134,7 +172,10 @@ export function SettingsScreen({
             <View style={styles.innerDivider} />
 
             <ToggleRow
-              title="Schedule Changes"
+              title={t(
+                'Schedule Changes',
+                'Mga Pagbabago sa Iskedyul'
+              )}
               checked={state.scheduleChangesAlert}
               onValueChange={onToggleScheduleChanges}
               textColor={textPrimary}
@@ -144,16 +185,22 @@ export function SettingsScreen({
       ) : (
         <View>
           <Text style={[styles.sectionLabel, { color: slateLabel }]}>
-            NOTIFICATIONS
+            {t('NOTIFICATIONS', 'MGA ABISO')}
           </Text>
 
           <View style={styles.notifWrap}>
             <View
               pointerEvents={isGuest ? 'none' : 'auto'}
-              style={[styles.sectionCard, { backgroundColor: cardBg }]}
+              style={[
+                styles.sectionCard,
+                { backgroundColor: cardBg },
+              ]}
             >
               <ToggleRow
-                title="Mobile Push Notifications"
+                title={t(
+                  'Mobile Push Notifications',
+                  'Mga Push Notification sa Mobile'
+                )}
                 checked={state.pushNotificationsEnabled}
                 onValueChange={onTogglePush}
                 disabled={isGuest}
@@ -163,7 +210,10 @@ export function SettingsScreen({
               <View style={styles.innerDivider} />
 
               <ToggleRow
-                title="Opt-In SMS Fallback Alerts"
+                title={t(
+                  'Opt-In SMS Fallback Alerts',
+                  'Mga Alternatibong Alerto sa SMS'
+                )}
                 checked={state.smsNotificationsEnabled}
                 onValueChange={onToggleSms}
                 disabled={isGuest}
@@ -178,14 +228,19 @@ export function SettingsScreen({
                 style={styles.rowContainer}
               >
                 <Text style={[styles.rowTitle, { color: textPrimary }]}>
-                  When to Alert?
+                  {t('When to Alert?', 'Kailan Mag-aabiso?')}
                 </Text>
 
                 <View style={styles.alertValueRow}>
                   <Text style={[styles.alertLeadText, { color: textSub }]}>
-                    {state.alertLeadOption}
+                    {translateAlertOption(state.alertLeadOption)}
                   </Text>
-                  <Ionicons name="chevron-down" size={16} color={slateLabel} />
+
+                  <Ionicons
+                    name="chevron-down"
+                    size={16}
+                    color={slateLabel}
+                  />
                 </View>
               </TouchableOpacity>
             </View>
@@ -196,12 +251,17 @@ export function SettingsScreen({
                   onPress={onLoginFromGuest || onLogoutClick}
                   activeOpacity={0.85}
                 >
-                  <Text style={styles.guestOverlayTitle}>Login to Access</Text>
+                  <Text style={styles.guestOverlayTitle}>
+                    {t('Login to Access', 'Mag-login upang Ma-access')}
+                  </Text>
                 </TouchableOpacity>
 
                 <View style={styles.guestOverlayRow}>
                   <Text style={styles.guestOverlaySub}>
-                    Don’t Have an Account?
+                    {t(
+                      'Don’t Have an Account?',
+                      'Wala Pang Account?'
+                    )}
                   </Text>
 
                   <TouchableOpacity
@@ -209,7 +269,9 @@ export function SettingsScreen({
                     onPress={onSignUpFromGuest}
                     activeOpacity={0.85}
                   >
-                    <Text style={styles.guestSignUpText}>Sign-Up</Text>
+                    <Text style={styles.guestSignUpText}>
+                      {t('Sign-Up', 'Mag-sign Up')}
+                    </Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -219,12 +281,15 @@ export function SettingsScreen({
       )}
 
       <Text style={[styles.sectionLabel, { color: slateLabel }]}>
-        PREFERENCES & RETENTION
+        {t(
+          'PREFERENCES & RETENTION',
+          'MGA KAGUSTUHAN AT PAGPAPANATILI NG ACCOUNT'
+        )}
       </Text>
 
       <View style={[styles.sectionCard, { backgroundColor: cardBg }]}>
         <ToggleRow
-          title="Dark Mode"
+          title={t('Dark Mode', 'Dark Mode')}
           checked={state.darkModeEnabled}
           onValueChange={onToggleDarkMode}
           textColor={textPrimary}
@@ -238,14 +303,19 @@ export function SettingsScreen({
           activeOpacity={0.7}
         >
           <Text style={[styles.rowTitle, { color: textPrimary }]}>
-            Language
+            {t('Language', 'Wika')}
           </Text>
 
           <View style={styles.alertValueRow}>
             <Text style={[styles.alertLeadText, { color: textSub }]}>
               {language}
             </Text>
-            <Ionicons name="chevron-down" size={16} color={slateLabel} />
+
+            <Ionicons
+              name="chevron-down"
+              size={16}
+              color={slateLabel}
+            />
           </View>
         </TouchableOpacity>
 
@@ -253,12 +323,14 @@ export function SettingsScreen({
 
         <View style={styles.policyRow}>
           <Text style={[styles.policyTitle, { color: textPrimary }]}>
-            Account Policy
+            {t('Account Policy', 'Patakaran sa Account')}
           </Text>
 
           <Text style={[styles.policyDesc, { color: textSub }]}>
-            Inactive accounts are automatically removed after 1 month (30 days).
-            Residents reset passwords via OTP (+63 phone); Staff resets use Admin.
+            {t(
+              'Inactive accounts are automatically removed after 1 month (30 days). Residents reset passwords via OTP (+63 phone); Staff resets use Admin.',
+              'Awtomatikong inaalis ang mga hindi aktibong account pagkalipas ng 1 buwan (30 araw). Maaaring mag-reset ng password ang mga residente gamit ang OTP (+63 na numero ng telepono); ang mga staff ay magpapasagawa nito sa Admin.'
+            )}
           </Text>
         </View>
       </View>
@@ -269,53 +341,17 @@ export function SettingsScreen({
         activeOpacity={0.85}
       >
         <Text style={[styles.logoutText, { color: logoutColor }]}>
-          {isGuest ? 'Log Out / Exit Guest' : 'Log Out'}
+          {isGuest
+            ? t('Log Out / Exit Guest', 'Mag-logout / Lumabas sa Bisita')
+            : t('Log Out', 'Mag-logout')}
         </Text>
-        <Ionicons name="log-out-outline" size={18} color={logoutColor} />
+
+        <Ionicons
+          name="log-out-outline"
+          size={18}
+          color={logoutColor}
+        />
       </TouchableOpacity>
-
-      {/* Edit Display Name Modal */}
-      <Modal
-        visible={showEditModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowEditModal(false)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: cardBg }]}>
-            <Text style={styles.modalTitle}>Edit Profile Name</Text>
-
-            <TextInput
-              style={[styles.modalInput, { color: textPrimary }]}
-              value={editedName}
-              onChangeText={setEditedName}
-              placeholder="Display Name"
-              placeholderTextColor={COLORS.lightPlaceholder}
-            />
-
-            <View style={styles.modalActions}>
-              <TouchableOpacity
-                onPress={() => setShowEditModal(false)}
-                style={styles.modalBtnSec}
-              >
-                <Text style={[styles.modalBtnSecText, { color: textSub }]}>
-                  Cancel
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => {
-                  if (editedName.trim()) onEditName(editedName.trim());
-                  setShowEditModal(false);
-                }}
-                style={styles.modalBtnPri}
-              >
-                <Text style={styles.modalBtnPriText}>Save</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
 
       {/* Alert Lead Selection Modal */}
       <Modal
@@ -326,7 +362,9 @@ export function SettingsScreen({
       >
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: cardBg }]}>
-            <Text style={styles.modalTitle}>When to Alert?</Text>
+            <Text style={styles.modalTitle}>
+              {t('When to Alert?', 'Kailan Mag-aabiso?')}
+            </Text>
 
             {ALERT_LEAD_OPTIONS.map((opt) => (
               <TouchableOpacity
@@ -350,7 +388,7 @@ export function SettingsScreen({
                     },
                   ]}
                 >
-                  {opt}
+                  {translateAlertOption(opt)}
                 </Text>
               </TouchableOpacity>
             ))}
@@ -367,7 +405,9 @@ export function SettingsScreen({
       >
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: cardBg }]}>
-            <Text style={styles.modalTitle}>Select Language</Text>
+            <Text style={styles.modalTitle}>
+              {t('Select Language', 'Pumili ng Wika')}
+            </Text>
 
             {['English', 'Tagalog'].map((option) => (
               <TouchableOpacity
@@ -386,7 +426,8 @@ export function SettingsScreen({
                         language === option
                           ? COLORS.brandBlue
                           : textPrimary,
-                      fontWeight: language === option ? '800' : '600',
+                      fontWeight:
+                        language === option ? '800' : '600',
                     },
                   ]}
                 >
@@ -418,7 +459,10 @@ function ToggleRow({
 }) {
   return (
     <View style={styles.rowContainer}>
-      <Text style={[styles.rowTitle, { color: textColor }]}>{title}</Text>
+      <Text style={[styles.rowTitle, { color: textColor }]}>
+        {title}
+      </Text>
+
       <GttmsToggleSwitch
         checked={checked}
         onValueChange={onValueChange}
@@ -430,7 +474,11 @@ function ToggleRow({
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  content: { paddingHorizontal: 18, paddingTop: 28, paddingBottom: 32 },
+  content: {
+    paddingHorizontal: 18,
+    paddingTop: 28,
+    paddingBottom: 32,
+  },
   pageTitle: {
     fontSize: 32,
     fontWeight: '800',
@@ -454,10 +502,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarText: { color: '#FFFFFF', fontSize: 20, fontWeight: '800' },
-  profileInfo: { flex: 1, marginLeft: 14 },
-  profileName: { fontSize: 17, fontWeight: '800' },
-  profileSub: { fontSize: 13, fontWeight: '700', marginTop: 2 },
+  avatarText: {
+    color: '#FFFFFF',
+    fontSize: 20,
+    fontWeight: '800',
+  },
+  profileInfo: {
+    flex: 1,
+    marginLeft: 14,
+  },
+  profileName: {
+    fontSize: 17,
+    fontWeight: '800',
+  },
+  profileSub: {
+    fontSize: 13,
+    fontWeight: '700',
+    marginTop: 2,
+  },
   editBtn: {
     width: 72,
     height: 36,
@@ -465,7 +527,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  editBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+  editBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '800',
+  },
   sectionLabel: {
     marginTop: 22,
     marginBottom: 8,
@@ -473,7 +539,11 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 0.4,
   },
-  notifWrap: { position: 'relative', borderRadius: 7, overflow: 'hidden' },
+  notifWrap: {
+    position: 'relative',
+    borderRadius: 7,
+    overflow: 'hidden',
+  },
   sectionCard: {
     borderRadius: 7,
     borderWidth: 2,
@@ -481,16 +551,31 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   rowContainer: {
-    height: 62,
+    minHeight: 62,
     paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  rowTitle: { fontSize: 15, fontWeight: '800', flex: 1, marginRight: 10 },
-  innerDivider: { height: 1, backgroundColor: 'rgba(17,19,162,0.35)' },
-  alertValueRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  alertLeadText: { fontSize: 14, fontWeight: '700' },
+  rowTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    flex: 1,
+    marginRight: 10,
+  },
+  innerDivider: {
+    height: 1,
+    backgroundColor: 'rgba(17,19,162,0.35)',
+  },
+  alertValueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  alertLeadText: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
   guestOverlay: {
     position: 'absolute',
     top: 0,
@@ -505,23 +590,41 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 16,
   },
-  guestOverlayTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '800' },
+  guestOverlayTitle: {
+    color: '#FFFFFF',
+    fontSize: 17,
+    fontWeight: '800',
+  },
   guestOverlayRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     marginTop: 6,
   },
-  guestOverlaySub: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+  guestOverlaySub: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '800',
+  },
   guestSignUpPill: {
     backgroundColor: COLORS.brandBlue,
     borderRadius: 8,
     paddingHorizontal: 14,
     paddingVertical: 7,
   },
-  guestSignUpText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
-  policyRow: { paddingHorizontal: 16, paddingVertical: 12 },
-  policyTitle: { fontSize: 14, fontWeight: '800' },
+  guestSignUpText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  policyRow: {
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  policyTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
   policyDesc: {
     fontSize: 12,
     fontWeight: '600',
@@ -530,7 +633,7 @@ const styles = StyleSheet.create({
   },
   logoutCard: {
     marginTop: 22,
-    height: 44,
+    minHeight: 44,
     borderRadius: 7,
     borderWidth: 2,
     borderColor: COLORS.brandBlue,
@@ -539,7 +642,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  logoutText: { fontSize: 14, fontWeight: '800' },
+  logoutText: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.55)',
@@ -558,33 +664,12 @@ const styles = StyleSheet.create({
     color: COLORS.brandBlue,
     marginBottom: 8,
   },
-  modalInput: {
-    marginTop: 6,
-    height: 48,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    borderColor: COLORS.borderGrey,
-    paddingHorizontal: 14,
-    fontSize: 14,
-    fontWeight: '700',
+  leadOptionItem: {
+    paddingVertical: 12,
   },
-  modalActions: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 10,
-    marginTop: 16,
+  leadOptionText: {
+    fontSize: 15,
   },
-  modalBtnSec: { paddingHorizontal: 12, paddingVertical: 10 },
-  modalBtnSecText: { fontSize: 14, fontWeight: '700' },
-  modalBtnPri: {
-    backgroundColor: COLORS.brandBlue,
-    borderRadius: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-  },
-  modalBtnPriText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
-  leadOptionItem: { paddingVertical: 12 },
-  leadOptionText: { fontSize: 15 },
   languageOptionItem: {
     minHeight: 48,
     flexDirection: 'row',
@@ -592,5 +677,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingVertical: 10,
   },
-  languageOptionText: { fontSize: 15 },
+  languageOptionText: {
+    fontSize: 15,
+  },
 });

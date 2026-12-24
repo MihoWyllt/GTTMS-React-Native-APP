@@ -38,7 +38,13 @@ export function ProfileSettingsScreen({
   darkMode = false,
   isDemoMode = false,
   onProfileUpdated,
+  language = 'English',
 }) {
+  const isTagalog = language === 'Tagalog';
+
+  const t = (english, tagalog) =>
+    isTagalog ? tagalog : english;
+
   const [loading, setLoading] = useState(true);
   const [savingProfile, setSavingProfile] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
@@ -70,7 +76,10 @@ export function ProfileSettingsScreen({
     try {
       if (isDemoMode) {
         throw new Error(
-          'Profile Settings are only available to registered residents.'
+          t(
+            'Profile Settings are only available to registered residents.',
+            'Available lamang ang Mga Setting ng Profile para sa mga rehistradong residente.'
+          )
         );
       }
 
@@ -78,8 +87,11 @@ export function ProfileSettingsScreen({
         await supabase.auth.getUser();
 
       if (authError) throw authError;
+
       if (!authData?.user) {
-        throw new Error('Please sign in again.');
+        throw new Error(
+          t('Please sign in again.', 'Mangyaring mag-sign in muli.')
+        );
       }
 
       const user = authData.user;
@@ -94,8 +106,14 @@ export function ProfileSettingsScreen({
         .maybeSingle();
 
       if (error) throw error;
+
       if (!data) {
-        throw new Error('No resident account is linked to this login.');
+        throw new Error(
+          t(
+            'No resident account is linked to this login.',
+            'Walang resident account na naka-link sa login na ito.'
+          )
+        );
       }
 
       setAccount(data);
@@ -104,9 +122,10 @@ export function ProfileSettingsScreen({
       setUsername(data.username || '');
     } catch (error) {
       console.log('PROFILE LOAD ERROR:', error);
+
       Alert.alert(
-        'Unable to Load Profile',
-        error.message || 'Please try again.'
+        t('Unable to Load Profile', 'Hindi Ma-load ang Profile'),
+        error.message || t('Please try again.', 'Pakisubukan muli.')
       );
     } finally {
       setLoading(false);
@@ -117,6 +136,8 @@ export function ProfileSettingsScreen({
     loadProfile();
   }, []);
 
+  // SAVE PROFILE
+
   const handleSaveProfile = async () => {
     if (savingProfile) return;
 
@@ -125,16 +146,22 @@ export function ProfileSettingsScreen({
 
     if (!cleanName || !cleanUsername) {
       Alert.alert(
-        'Missing Information',
-        'Enter both your profile name and username.'
+        t('Missing Information', 'May Kulang na Impormasyon'),
+        t(
+          'Enter both your profile name and username.',
+          'Ilagay ang inyong pangalan at username.'
+        )
       );
       return;
     }
 
     if (!/^[a-zA-Z0-9_.]{3,24}$/.test(cleanUsername)) {
       Alert.alert(
-        'Invalid Username',
-        'Use 3–24 characters: letters, numbers, underscores, or periods.'
+        t('Invalid Username', 'Hindi Wastong Username'),
+        t(
+          'Use 3–24 characters: letters, numbers, underscores, or periods.',
+          'Gumamit ng 3–24 na character: mga letra, numero, underscore, o tuldok.'
+        )
       );
       return;
     }
@@ -159,54 +186,77 @@ export function ProfileSettingsScreen({
       setAccount(data);
       setProfileName(data.full_name || '');
       setUsername(data.username || '');
+
       onProfileUpdated?.(data);
 
       Alert.alert(
-        'Profile Updated',
-        'Your profile information has been saved.'
+        t('Profile Updated', 'Na-update ang Profile'),
+        t(
+          'Your profile information has been saved.',
+          'Na-save na ang inyong impormasyon sa profile.'
+        )
       );
     } catch (error) {
       console.log('PROFILE UPDATE ERROR:', error);
+
       Alert.alert(
-        'Unable to Update Profile',
-        error.message || 'Check your account permissions and try again.'
+        t('Unable to Update Profile', 'Hindi Ma-update ang Profile'),
+        error.message ||
+          t(
+            'Check your account permissions and try again.',
+            'Suriin ang mga pahintulot ng inyong account at subukan muli.'
+          )
       );
     } finally {
       setSavingProfile(false);
     }
   };
 
+  // CHANGE PASSWORD
+
   const handleChangePassword = async () => {
     if (changingPassword) return;
 
     if (!currentPassword) {
       Alert.alert(
-        'Current Password Required',
-        'Enter your current password first.'
+        t('Current Password Required', 'Kailangan ang Kasalukuyang Password'),
+        t(
+          'Enter your current password first.',
+          'Ilagay muna ang inyong kasalukuyang password.'
+        )
       );
       return;
     }
 
     if (newPassword.length < 8) {
       Alert.alert(
-        'Password Too Short',
-        'Use at least 8 characters.'
+        t('Password Too Short', 'Masyadong Maikli ang Password'),
+        t(
+          'Use at least 8 characters.',
+          'Gumamit ng hindi bababa sa 8 character.'
+        )
       );
       return;
     }
 
     if (newPassword !== confirmPassword) {
       Alert.alert(
-        'Passwords Do Not Match',
-        'Confirm your new password correctly.'
+        t('Passwords Do Not Match', 'Hindi Magkapareho ang mga Password'),
+        t(
+          'Confirm your new password correctly.',
+          'Tiyaking tama ang pagkumpirma ninyo sa bagong password.'
+        )
       );
       return;
     }
 
     if (newPassword === currentPassword) {
       Alert.alert(
-        'Choose a New Password',
-        'Your new password must be different.'
+        t('Choose a New Password', 'Pumili ng Bagong Password'),
+        t(
+          'Your new password must be different.',
+          'Dapat iba ang inyong bagong password.'
+        )
       );
       return;
     }
@@ -221,7 +271,12 @@ export function ProfileSettingsScreen({
         });
 
       if (signInError) {
-        throw new Error('Your current password is incorrect.');
+        throw new Error(
+          t(
+            'Your current password is incorrect.',
+            'Mali ang inyong kasalukuyang password.'
+          )
+        );
       }
 
       const { error: updateError } =
@@ -236,19 +291,25 @@ export function ProfileSettingsScreen({
       setConfirmPassword('');
 
       Alert.alert(
-        'Password Updated',
-        'Your password has been changed successfully.'
+        t('Password Updated', 'Na-update ang Password'),
+        t(
+          'Your password has been changed successfully.',
+          'Matagumpay na napalitan ang inyong password.'
+        )
       );
     } catch (error) {
       console.log('PASSWORD UPDATE ERROR:', error);
+
       Alert.alert(
-        'Unable to Change Password',
-        error.message || 'Please try again.'
+        t('Unable to Change Password', 'Hindi Mapalitan ang Password'),
+        error.message || t('Please try again.', 'Pakisubukan muli.')
       );
     } finally {
       setChangingPassword(false);
     }
   };
+
+  // REQUEST MOBILE NUMBER OTP
 
   const handleRequestOtp = async () => {
     if (phoneBusy) return;
@@ -257,16 +318,22 @@ export function ProfileSettingsScreen({
 
     if (!cleanPhone) {
       Alert.alert(
-        'Invalid Mobile Number',
-        'Enter a valid number such as 09XXXXXXXXX or +639XXXXXXXXX.'
+        t('Invalid Mobile Number', 'Hindi Wastong Mobile Number'),
+        t(
+          'Enter a valid number such as 09XXXXXXXXX or +639XXXXXXXXX.',
+          'Maglagay ng wastong numero tulad ng 09XXXXXXXXX o +639XXXXXXXXX.'
+        )
       );
       return;
     }
 
     if (cleanPhone === account?.phone_number) {
       Alert.alert(
-        'Same Number',
-        'That is already your registered mobile number.'
+        t('Same Number', 'Parehong Numero'),
+        t(
+          'That is already your registered mobile number.',
+          'Iyan na ang inyong kasalukuyang rehistradong mobile number.'
+        )
       );
       return;
     }
@@ -285,25 +352,41 @@ export function ProfileSettingsScreen({
       setOtpSent(true);
 
       Alert.alert(
-        'Verification Requested',
-        `Enter the verification code sent to ${cleanPhone}.`
+        t('Verification Requested', 'Humiling ng Beripikasyon'),
+        `${t(
+          'Enter the verification code sent to',
+          'Ilagay ang verification code na ipinadala sa'
+        )} ${cleanPhone}.`
       );
     } catch (error) {
       console.log('PHONE OTP REQUEST ERROR:', error);
+
       Alert.alert(
-        'Unable to Request OTP',
-        error.message || 'Check your phone provider and SMS configuration.'
+        t('Unable to Request OTP', 'Hindi Makahingi ng OTP'),
+        error.message ||
+          t(
+            'Check your phone provider and SMS configuration.',
+            'Suriin ang inyong phone provider at SMS configuration.'
+          )
       );
     } finally {
       setPhoneBusy(false);
     }
   };
 
+  // VERIFY MOBILE NUMBER OTP
+
   const handleVerifyOtp = async () => {
     if (phoneBusy) return;
 
     if (!/^\d{6}$/.test(otp.trim())) {
-      Alert.alert('Invalid Code', 'Enter the six-digit OTP.');
+      Alert.alert(
+        t('Invalid Code', 'Hindi Wastong Code'),
+        t(
+          'Enter the six-digit OTP.',
+          'Ilagay ang anim na digit na OTP.'
+        )
+      );
       return;
     }
 
@@ -330,7 +413,10 @@ export function ProfileSettingsScreen({
 
       if (error) {
         throw new Error(
-          `Phone verified, but the account table could not be updated: ${error.message}`
+          t(
+            `Phone verified, but the account table could not be updated: ${error.message}`,
+            `Na-verify ang numero, ngunit hindi ma-update ang account table: ${error.message}`
+          )
         );
       }
 
@@ -338,17 +424,22 @@ export function ProfileSettingsScreen({
       setNewPhone('');
       setOtp('');
       setOtpSent(false);
+
       onProfileUpdated?.(data);
 
       Alert.alert(
-        'Mobile Number Updated',
-        'Your new number has been verified and saved.'
+        t('Mobile Number Updated', 'Na-update ang Mobile Number'),
+        t(
+          'Your new number has been verified and saved.',
+          'Na-verify at na-save na ang inyong bagong numero.'
+        )
       );
     } catch (error) {
       console.log('PHONE OTP VERIFY ERROR:', error);
+
       Alert.alert(
-        'Verification Failed',
-        error.message || 'Please try again.'
+        t('Verification Failed', 'Nabigo ang Beripikasyon'),
+        error.message || t('Please try again.', 'Pakisubukan muli.')
       );
     } finally {
       setPhoneBusy(false);
@@ -364,31 +455,49 @@ export function ProfileSettingsScreen({
     },
   ];
 
+  // DEMO ACCOUNT
+
   if (isDemoMode) {
     return (
       <SafeAreaView style={[styles.safe, { backgroundColor: background }]}>
-        <Header onBack={onBack} textColor={textColor} />
+        <Header
+          onBack={onBack}
+          textColor={textColor}
+          isTagalog={isTagalog}
+        />
+
         <View style={styles.centerMessage}>
           <Text style={[styles.heading, { color: textColor }]}>
-            Demo Account
+            {t('Demo Account', 'Demo Account')}
           </Text>
+
           <Text style={[styles.description, { color: mutedColor }]}>
-            Profile Settings are available for registered residents.
+            {t(
+              'Profile Settings are available for registered residents.',
+              'Available ang Mga Setting ng Profile para sa mga rehistradong residente.'
+            )}
           </Text>
         </View>
       </SafeAreaView>
     );
   }
 
+  // MAIN SCREEN
+
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: background }]}>
-      <Header onBack={onBack} textColor={textColor} />
+      <Header
+        onBack={onBack}
+        textColor={textColor}
+        isTagalog={isTagalog}
+      />
 
       {loading ? (
         <View style={styles.centerMessage}>
           <ActivityIndicator color={GREEN} size="large" />
+
           <Text style={[styles.description, { color: mutedColor }]}>
-            Loading profile...
+            {t('Loading profile...', 'Nilo-load ang profile...')}
           </Text>
         </View>
       ) : account ? (
@@ -406,36 +515,51 @@ export function ProfileSettingsScreen({
               </View>
 
               <Text style={[styles.avatarName, { color: textColor }]}>
-                {profileName || 'Resident'}
+                {profileName || t('Resident', 'Residente')}
               </Text>
+
               <Text style={[styles.description, { color: mutedColor }]}>
-                Resident Account
+                {t('Resident Account', 'Resident Account')}
               </Text>
             </View>
 
             <Divider />
 
             <SectionTitle
-              title="Personal Information"
+              title={t('Personal Information', 'Personal na Impormasyon')}
               color={textColor}
             />
 
-            <FieldLabel text="PROFILE NAME" color={mutedColor} />
+            <FieldLabel
+              text={t('PROFILE NAME', 'PANGALAN SA PROFILE')}
+              color={mutedColor}
+            />
+
             <TextInput
               style={inputStyle}
               value={profileName}
               onChangeText={setProfileName}
-              placeholder="Enter your profile name"
+              placeholder={t(
+                'Enter your profile name',
+                'Ilagay ang inyong pangalan'
+              )}
               placeholderTextColor={mutedColor}
               autoCapitalize="words"
             />
 
-            <FieldLabel text="USERNAME" color={mutedColor} />
+            <FieldLabel
+              text={t('USERNAME', 'USERNAME')}
+              color={mutedColor}
+            />
+
             <TextInput
               style={inputStyle}
               value={username}
               onChangeText={setUsername}
-              placeholder="Enter your username"
+              placeholder={t(
+                'Enter your username',
+                'Ilagay ang inyong username'
+              )}
               placeholderTextColor={mutedColor}
               autoCapitalize="none"
               autoCorrect={false}
@@ -450,7 +574,7 @@ export function ProfileSettingsScreen({
                 <ActivityIndicator color="#FFFFFF" />
               ) : (
                 <Text style={styles.primaryButtonText}>
-                  Save Profile
+                  {t('Save Profile', 'I-save ang Profile')}
                 </Text>
               )}
             </TouchableOpacity>
@@ -458,46 +582,69 @@ export function ProfileSettingsScreen({
             <Divider />
 
             <SectionTitle
-              title="Change Password"
+              title={t('Change Password', 'Palitan ang Password')}
               color={textColor}
             />
 
-            <FieldLabel text="CURRENT PASSWORD" color={mutedColor} />
+            <FieldLabel
+              text={t('CURRENT PASSWORD', 'KASALUKUYANG PASSWORD')}
+              color={mutedColor}
+            />
+
             <TextInput
               style={inputStyle}
               value={currentPassword}
               onChangeText={setCurrentPassword}
-              placeholder="Enter current password"
+              placeholder={t(
+                'Enter current password',
+                'Ilagay ang kasalukuyang password'
+              )}
               placeholderTextColor={mutedColor}
               secureTextEntry
               autoCapitalize="none"
             />
 
-            <FieldLabel text="NEW PASSWORD" color={mutedColor} />
+            <FieldLabel
+              text={t('NEW PASSWORD', 'BAGONG PASSWORD')}
+              color={mutedColor}
+            />
+
             <TextInput
               style={inputStyle}
               value={newPassword}
               onChangeText={setNewPassword}
-              placeholder="Enter new password"
+              placeholder={t(
+                'Enter new password',
+                'Ilagay ang bagong password'
+              )}
               placeholderTextColor={mutedColor}
               secureTextEntry
               autoCapitalize="none"
             />
 
-            <FieldLabel text="CONFIRM NEW PASSWORD" color={mutedColor} />
+            <FieldLabel
+              text={t('CONFIRM NEW PASSWORD', 'KUMPIRMAHIN ANG BAGONG PASSWORD')}
+              color={mutedColor}
+            />
+
             <TextInput
               style={inputStyle}
               value={confirmPassword}
               onChangeText={setConfirmPassword}
-              placeholder="Re-enter new password"
+              placeholder={t(
+                'Re-enter new password',
+                'Ilagay muli ang bagong password'
+              )}
               placeholderTextColor={mutedColor}
               secureTextEntry
               autoCapitalize="none"
             />
 
             <Text style={[styles.helper, { color: mutedColor }]}>
-              Use at least 8 characters. Your current password is used only
-              to verify your identity.
+              {t(
+                'Use at least 8 characters. Your current password is used only to verify your identity.',
+                'Gumamit ng hindi bababa sa 8 character. Gagamitin lamang ang kasalukuyang password upang kumpirmahin ang inyong pagkakakilanlan.'
+              )}
             </Text>
 
             <TouchableOpacity
@@ -509,7 +656,7 @@ export function ProfileSettingsScreen({
                 <ActivityIndicator color="#FFFFFF" />
               ) : (
                 <Text style={styles.primaryButtonText}>
-                  Update Password
+                  {t('Update Password', 'I-update ang Password')}
                 </Text>
               )}
             </TouchableOpacity>
@@ -517,14 +664,18 @@ export function ProfileSettingsScreen({
             <Divider />
 
             <SectionTitle
-              title="Mobile Number"
+              title={t('Mobile Number', 'Mobile Number')}
               color={textColor}
             />
 
             <FieldLabel
-              text="CURRENT REGISTERED NUMBER"
+              text={t(
+                'CURRENT REGISTERED NUMBER',
+                'KASALUKUYANG REHISTRADONG NUMERO'
+              )}
               color={mutedColor}
             />
+
             <View
               style={[
                 styles.currentPhone,
@@ -532,11 +683,19 @@ export function ProfileSettingsScreen({
               ]}
             >
               <Text style={{ color: textColor, fontWeight: '600' }}>
-                {account.phone_number || 'No mobile number registered'}
+                {account.phone_number ||
+                  t(
+                    'No mobile number registered',
+                    'Walang rehistradong mobile number'
+                  )}
               </Text>
             </View>
 
-            <FieldLabel text="NEW MOBILE NUMBER" color={mutedColor} />
+            <FieldLabel
+              text={t('NEW MOBILE NUMBER', 'BAGONG MOBILE NUMBER')}
+              color={mutedColor}
+            />
+
             <TextInput
               style={inputStyle}
               value={newPhone}
@@ -552,8 +711,10 @@ export function ProfileSettingsScreen({
             />
 
             <Text style={[styles.helper, { color: mutedColor }]}>
-              Philippine numbers can be entered as 09XXXXXXXXX or
-              +639XXXXXXXXX.
+              {t(
+                'Philippine numbers can be entered as 09XXXXXXXXX or +639XXXXXXXXX.',
+                'Maaaring ilagay ang Philippine number bilang 09XXXXXXXXX o +639XXXXXXXXX.'
+              )}
             </Text>
 
             {!otpSent ? (
@@ -566,7 +727,10 @@ export function ProfileSettingsScreen({
                   <ActivityIndicator color="#FFFFFF" />
                 ) : (
                   <Text style={styles.primaryButtonText}>
-                    Send Verification OTP
+                    {t(
+                      'Send Verification OTP',
+                      'Ipadala ang Verification OTP'
+                    )}
                   </Text>
                 )}
               </TouchableOpacity>
@@ -574,11 +738,19 @@ export function ProfileSettingsScreen({
               <>
                 <View style={styles.otpNotice}>
                   <Text style={styles.otpNoticeText}>
-                    Enter the six-digit code sent to {newPhone}.
+                    {t(
+                      'Enter the six-digit code sent to',
+                      'Ilagay ang anim na digit na code na ipinadala sa'
+                    )}{' '}
+                    {newPhone}.
                   </Text>
                 </View>
 
-                <FieldLabel text="SIX-DIGIT OTP" color={mutedColor} />
+                <FieldLabel
+                  text={t('SIX-DIGIT OTP', 'ANIM NA DIGIT NA OTP')}
+                  color={mutedColor}
+                />
+
                 <TextInput
                   style={[inputStyle, styles.otpInput]}
                   value={otp}
@@ -600,7 +772,10 @@ export function ProfileSettingsScreen({
                     <ActivityIndicator color="#FFFFFF" />
                   ) : (
                     <Text style={styles.primaryButtonText}>
-                      Verify and Save Number
+                      {t(
+                        'Verify and Save Number',
+                        'I-verify at I-save ang Numero'
+                      )}
                     </Text>
                   )}
                 </TouchableOpacity>
@@ -615,7 +790,10 @@ export function ProfileSettingsScreen({
                   disabled={phoneBusy}
                 >
                   <Text style={styles.cancelText}>
-                    Cancel Phone Change
+                    {t(
+                      'Cancel Phone Change',
+                      'Kanselahin ang Pagpapalit ng Numero'
+                    )}
                   </Text>
                 </TouchableOpacity>
               </>
@@ -625,16 +803,23 @@ export function ProfileSettingsScreen({
       ) : (
         <View style={styles.centerMessage}>
           <Text style={[styles.heading, { color: textColor }]}>
-            Profile Unavailable
+            {t('Profile Unavailable', 'Hindi Available ang Profile')}
           </Text>
+
           <Text style={[styles.description, { color: mutedColor }]}>
-            Your profile could not be loaded.
+            {t(
+              'Your profile could not be loaded.',
+              'Hindi ma-load ang inyong profile.'
+            )}
           </Text>
+
           <TouchableOpacity
             style={styles.primaryButton}
             onPress={loadProfile}
           >
-            <Text style={styles.primaryButtonText}>Try Again</Text>
+            <Text style={styles.primaryButtonText}>
+              {t('Try Again', 'Subukan Muli')}
+            </Text>
           </TouchableOpacity>
         </View>
       )}
@@ -642,15 +827,17 @@ export function ProfileSettingsScreen({
   );
 }
 
-function Header({ onBack, textColor }) {
+function Header({ onBack, textColor, isTagalog }) {
   return (
     <View style={styles.header}>
       <TouchableOpacity onPress={onBack} style={styles.backButton}>
         <Text style={[styles.backText, { color: textColor }]}>‹</Text>
       </TouchableOpacity>
+
       <Text style={[styles.headerTitle, { color: textColor }]}>
-        Profile Settings
+        {isTagalog ? 'Mga Setting ng Profile' : 'Profile Settings'}
       </Text>
+
       <View style={{ width: 42 }} />
     </View>
   );
